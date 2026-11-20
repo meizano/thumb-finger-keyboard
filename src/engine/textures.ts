@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AppScene, TrackingState, TypingMetrics } from '../data/keyboardLayout';
+import { AppScene, LeftLayerMode, TrackingState, TypingMetrics } from '../data/keyboardLayout';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -26,6 +26,10 @@ export function createKeycapTexture(
   label: string,
   accentColor: string,
   maxAnisotropy: number,
+  options?: {
+    subHint?: string;
+    isToggleActive?: boolean;
+  },
 ): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -33,37 +37,61 @@ export function createKeycapTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Matte obsidian keycap surface
-  ctx.fillStyle = '#131A26';
+  const isToggleActive = options?.isToggleActive ?? false;
+
+  // Matte obsidian keycap surface (or illuminated solid accent when toggle is latched ON)
+  ctx.fillStyle = isToggleActive ? accentColor : '#131A26';
   ctx.fillRect(0, 0, size, size);
 
   // Subtle recessed inner dish
-  const grad = ctx.createRadialGradient(size * 0.5, size * 0.44, 14, size * 0.5, size * 0.5, size * 0.48);
-  grad.addColorStop(0, '#1E293B');
-  grad.addColorStop(1, '#0F1520');
+  const grad = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.44,
+    14,
+    size * 0.5,
+    size * 0.5,
+    size * 0.48,
+  );
+  if (isToggleActive) {
+    grad.addColorStop(0, '#FFFFFF');
+    grad.addColorStop(0.25, accentColor);
+    grad.addColorStop(1, accentColor);
+  } else {
+    grad.addColorStop(0, '#1E293B');
+    grad.addColorStop(1, '#0F1520');
+  }
   ctx.fillStyle = grad;
   drawRoundedRect(ctx, 14, 14, size - 28, size - 28, 36);
   ctx.fill();
 
   // Crisp finger-group accent rim
-  ctx.strokeStyle = accentColor;
-  ctx.lineWidth = 8;
+  ctx.strokeStyle = isToggleActive ? '#FFFFFF' : accentColor;
+  ctx.lineWidth = isToggleActive ? 10 : 8;
   drawRoundedRect(ctx, 18, 18, size - 36, size - 36, 32);
   ctx.stroke();
 
   // Primary glyph
-  ctx.fillStyle = '#F8FAFC';
+  ctx.fillStyle = isToggleActive ? '#0B0F17' : '#F8FAFC';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const isSpace = label === 'SPC';
-  ctx.font = isSpace
-    ? '700 72px "JetBrains Mono", monospace'
-    : '700 124px "Outfit", sans-serif';
-  ctx.fillText(label, size / 2, size / 2 + (isSpace ? 2 : 5));
+  const isMultiChar = label.length >= 3;
+  const isDot = label === '.';
+  ctx.font = isMultiChar
+    ? '700 66px "JetBrains Mono", monospace'
+    : isDot
+      ? '700 160px "Outfit", sans-serif'
+      : '700 118px "Outfit", sans-serif';
+  const yOffset = options?.subHint ? -12 : isDot ? -14 : isMultiChar ? 2 : 4;
+  ctx.fillText(label, size / 2, size / 2 + yOffset);
 
-  // Subtle tactile homing bar for Space & A
-  if (isSpace || label === 'A') {
-    ctx.fillStyle = accentColor;
+  // Micro sub-hint for dual-layer Left Index keys (e.g., U·X / V·Y / W·Z)
+  if (options?.subHint) {
+    ctx.fillStyle = isToggleActive ? '#0F172A' : '#94A3B8';
+    ctx.font = '600 32px "JetBrains Mono", monospace';
+    ctx.fillText(options.subHint, size / 2, size - 54);
+  } else if (label === 'SPC' || label === 'A' || label === 'L' || label === '.') {
+    // Subtle tactile homing bar on anchor keys
+    ctx.fillStyle = isToggleActive ? '#0B0F17' : accentColor;
     drawRoundedRect(ctx, size * 0.34, size - 44, size * 0.32, 7, 3.5);
     ctx.fill();
   }
@@ -120,12 +148,12 @@ export function createPortalCardCanvas(
     drawRoundedRect(ctx, 16, 16, w - 32, h - 32, 34);
     ctx.stroke();
 
-    // Top thin horizontal accent bar (symmetric top rule)
+    // Top thin horizontal accent bar
     ctx.fillStyle = options.accentColor;
     drawRoundedRect(ctx, 56, 52, 84, 7, 3.5);
     ctx.fill();
 
-    // Version kicker (clean natural text, no pill)
+    // Version kicker
     ctx.fillStyle = options.accentColor;
     ctx.font = '600 28px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
@@ -197,7 +225,7 @@ export function createPortalCardCanvas(
 }
 
 export function createLandingHeaderTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const w = 1400;
+  const w = 1480;
   const h = 280;
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -211,7 +239,7 @@ export function createLandingHeaderTexture(maxAnisotropy: number): THREE.CanvasT
 
   ctx.fillStyle = '#F59E0B';
   ctx.font = '600 26px "JetBrains Mono", monospace';
-  ctx.fillText('TWELVE-BUTTON RIGHT-HAND PHALANX KEYBOARD', w / 2, 62);
+  ctx.fillText('TWO-HAND 24-SEGMENT PHALANX KEYBOARD · FULL A–Z & MIXED REALITY', w / 2, 62);
 
   ctx.fillStyle = '#F8FAFC';
   ctx.font = '700 72px "Outfit", sans-serif';
@@ -235,7 +263,12 @@ export function createSpatialButtonCanvas(
   isPrimary = false,
 ): {
   texture: THREE.CanvasTexture;
-  redraw: (hovered: boolean, dwellProgress: number, overrideLabel?: string) => void;
+  redraw: (
+    hovered: boolean,
+    dwellProgress: number,
+    overrideLabel?: string,
+    activeHighlight?: boolean,
+  ) => void;
 } {
   const w = 420;
   const h = 128;
@@ -247,15 +280,22 @@ export function createSpatialButtonCanvas(
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = maxAnisotropy;
 
-  const redraw = (hovered: boolean, dwellProgress: number, overrideLabel?: string) => {
+  const redraw = (
+    hovered: boolean,
+    dwellProgress: number,
+    overrideLabel?: string,
+    activeHighlight = false,
+  ) => {
     const text = overrideLabel ?? label;
     ctx.clearRect(0, 0, w, h);
 
     ctx.fillStyle = hovered
       ? accentColor
-      : isPrimary
-        ? '#1A2438'
-        : '#111827';
+      : activeHighlight
+        ? '#132A38'
+        : isPrimary
+          ? '#1A2438'
+          : '#111827';
     drawRoundedRect(ctx, 8, 8, w - 16, h - 16, 22);
     ctx.fill();
 
@@ -270,15 +310,15 @@ export function createSpatialButtonCanvas(
 
     ctx.strokeStyle = hovered
       ? '#FFFFFF'
-      : isPrimary
+      : activeHighlight || isPrimary
         ? accentColor
         : 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = isPrimary || hovered ? 4 : 2.5;
+    ctx.lineWidth = isPrimary || hovered || activeHighlight ? 4 : 2.5;
     drawRoundedRect(ctx, 8, 8, w - 16, h - 16, 22);
     ctx.stroke();
 
-    ctx.fillStyle = hovered ? '#0B0F17' : '#F8FAFC';
-    ctx.font = '600 36px "Outfit", sans-serif';
+    ctx.fillStyle = hovered ? '#0B0F17' : activeHighlight ? accentColor : '#F8FAFC';
+    ctx.font = '600 34px "Outfit", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, w / 2, h / 2 + 1);
@@ -297,10 +337,13 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     trackingState: TrackingState,
     metrics: TypingMetrics,
     tapThresholdMm: number,
+    leftLayer: LeftLayerMode,
+    mixedReality: boolean,
+    aiBackendActive?: string | null,
   ) => void;
 } {
   const w = 1440;
-  const h = 640;
+  const h = 660;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -310,12 +353,18 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
   texture.anisotropy = maxAnisotropy;
 
   const trackingLabels: Record<TrackingState, string> = {
-    simulator: 'Interactive 3D Hand Simulator',
+    simulator: 'Dual-Hand 3D Simulator',
     'webxr-hand': 'WebXR Native Hand Tracking Live',
     'webxr-controller': 'WebXR Controller + Simulator',
-    'mediapipe-live': 'MediaPipe AI Hand Tracking Live',
-    'mediapipe-loading': 'Initializing MediaPipe Hand Model...',
-    'mediapipe-fallback': 'Camera Standby · Interactive Simulator Active',
+    'mediapipe-live': 'AI Hand Tracking Live',
+    'mediapipe-loading': 'Initializing AI Hand Engine...',
+    'mediapipe-fallback': 'Camera Standby · Dual-Hand Simulator',
+  };
+
+  const layerLabels: Record<LeftLayerMode, { text: string; color: string }> = {
+    rst: { text: 'Ring: R–T (RST Active)', color: '#10B981' },
+    uvw: { text: 'Ring: U–W (UVW Active)', color: '#A78BFA' },
+    xyz: { text: 'Ring: X–Z (XYZ Active)', color: '#FB7185' },
   };
 
   const redraw = (
@@ -323,20 +372,24 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     trackingState: TrackingState,
     metrics: TypingMetrics,
     tapThresholdMm: number,
+    leftLayer: LeftLayerMode,
+    mixedReality: boolean,
+    aiBackendActive?: string | null,
   ) => {
     ctx.clearRect(0, 0, w, h);
 
-    // Console body
+    // Console body (slightly more translucent backing feel in Mixed Reality)
     const bg = ctx.createLinearGradient(0, 0, 0, h);
-    bg.addColorStop(0, '#101726');
-    bg.addColorStop(1, '#0A0F1A');
+    bg.addColorStop(0, mixedReality ? 'rgba(13, 20, 34, 0.90)' : '#101726');
+    bg.addColorStop(1, mixedReality ? 'rgba(8, 13, 24, 0.92)' : '#0A0F1A');
     ctx.fillStyle = bg;
     drawRoundedRect(ctx, 10, 10, w - 20, h - 20, 28);
     ctx.fill();
 
     // Frame stroke
-    const accent = sceneMode === 'ai' ? '#38BDF8' : '#F59E0B';
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    const accent =
+      sceneMode === 'tfjs' ? '#A78BFA' : sceneMode === 'ai' ? '#38BDF8' : '#F59E0B';
+    ctx.strokeStyle = mixedReality ? 'rgba(56, 189, 248, 0.48)' : 'rgba(148, 163, 184, 0.25)';
     ctx.lineWidth = 3;
     drawRoundedRect(ctx, 10, 10, w - 20, h - 20, 28);
     ctx.stroke();
@@ -346,33 +399,45 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     drawRoundedRect(ctx, 26, 26, w - 52, 74, 16);
     ctx.fill();
 
+    const versionTitle =
+      sceneMode === 'tfjs'
+        ? 'Version 3 · TensorFlow.js HandPose'
+        : sceneMode === 'ai'
+          ? 'Version 2 · MediaPipe AI'
+          : 'Version 1 · Native WebXR';
+
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = accent;
     ctx.font = '700 28px "Outfit", sans-serif';
-    ctx.fillText(
-      sceneMode === 'ai'
-        ? 'Version 2 · MediaPipe AI Hand Tracking'
-        : 'Version 1 · Native WebXR Hand Tracking',
-      52,
-      63,
-    );
+    ctx.fillText(`${versionTitle}${mixedReality ? '  ·  Mixed Reality' : ''}`, 52, 63);
 
+    const statusText =
+      trackingState === 'mediapipe-live' && aiBackendActive
+        ? `${aiBackendActive} Live`
+        : trackingLabels[trackingState];
     ctx.textAlign = 'right';
     ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 23px "JetBrains Mono", monospace';
-    ctx.fillText(trackingLabels[trackingState], w - 52, 63);
+    ctx.font = '500 22px "JetBrains Mono", monospace';
+    ctx.fillText(statusText, w - 52, 63);
 
-    // Practice prompt area
+    // Practice prompt header + Left Hand active layer indicator
     ctx.textAlign = 'left';
     ctx.fillStyle = '#64748B';
     ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`Practice Phrase ${metrics.phraseIndex + 1} (A–K + Space)`, 52, 146);
+    ctx.fillText(`Practice Phrase ${metrics.phraseIndex + 1} (Full A–Z · Space)`, 52, 144);
+
+    const layerInfo = layerLabels[leftLayer];
+    ctx.textAlign = 'right';
+    ctx.fillStyle = layerInfo.color;
+    ctx.font = '600 22px "JetBrains Mono", monospace';
+    ctx.fillText(`Left Hand: ${layerInfo.text}`, w - 52, 144);
 
     // Render target phrase with per-character progress coloring
     const target = metrics.targetPhrase;
     const typed = metrics.typedText;
-    ctx.font = '700 48px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.font = '700 46px "JetBrains Mono", monospace';
     let cursorX = 52;
     const targetY = 204;
     for (let i = 0; i < target.length; i++) {
@@ -391,7 +456,7 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
         ctx.fillStyle = accent;
         ctx.fillRect(cursorX, targetY + 30, charW, 5);
       }
-      cursorX += charW + 6;
+      cursorX += charW + 5;
     }
 
     // Main typed text field
@@ -405,20 +470,20 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
 
     const visibleTyped = typed.length > 26 ? typed.slice(-26) : typed;
     ctx.fillStyle = visibleTyped.length > 0 ? '#F8FAFC' : '#475569';
-    ctx.font = '600 58px "JetBrains Mono", monospace';
+    ctx.font = '600 56px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
     ctx.fillText(
-      visibleTyped.length > 0 ? `${visibleTyped}_` : 'Tap finger segments A–K or Space...',
+      visibleTyped.length > 0 ? `${visibleTyped}_` : 'Tap Left (L–Z) or Right (A–K, SPC)...',
       78,
       354,
     );
 
-    // Bottom metrics strip (clean unboxed text with subtle dividers)
+    // Bottom metrics strip
     const metricY = 516;
     const cols = [
       { label: 'Speed', value: `${metrics.wpm} WPM` },
       { label: 'Accuracy', value: `${metrics.accuracy}%` },
-      { label: 'Last Button', value: metrics.lastPressedId ?? '—' },
+      { label: 'Last Input', value: metrics.lastPressedId ?? '—' },
       {
         label: 'Thumb Proximity',
         value:
@@ -445,14 +510,14 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
       ctx.fillText(col.value, x, metricY + 22);
     });
 
-    // Subtle phalanx reference legend at very bottom
+    // Subtle two-hand phalanx reference legend at very bottom
     ctx.fillStyle = '#64748B';
-    ctx.font = '500 20px "JetBrains Mono", monospace';
+    ctx.font = '500 19px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillText(
-      'Index: A B C   ·   Middle: D E F   ·   Ring: G H I   ·   Little: J K Space',
+      'Left: L–N · O–Q · Ring R–T/U–W/X–Z · Little RST/UVW/XYZ     |     Right: A–C · D–F · G–I · J · K · Space',
       w / 2,
-      596,
+      610,
     );
 
     texture.needsUpdate = true;

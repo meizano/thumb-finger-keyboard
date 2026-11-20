@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import {
-  FINGER_BUTTONS,
   FingerButtonSpec,
   HAND_BONE_CONNECTIONS,
+  HandSide,
+  LEFT_HAND_BUTTONS,
+  LeftLayerMode,
+  RIGHT_HAND_BUTTONS,
 } from '../data/keyboardLayout';
 import { createKeycapTexture } from './textures';
 
@@ -21,38 +24,39 @@ const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 
 /**
- * Anatomically proportioned resting right hand in local meters (origin = wrist).
- * Oriented so the palm faces +Z (toward the user) and fingers extend upward (+Y),
- * thumb on the left (-X from palm view) — natural ergonomic viewing/typing posture.
+ * Anatomically proportioned resting RIGHT hand in local meters (origin = wrist).
+ * Palm faces +Z (toward user's face / camera), fingers extend upward (+Y).
+ * For the RIGHT hand facing you, the thumb is on the RIGHT side (+X) and little finger on the LEFT (-X).
+ * For the LEFT hand (xMirror = -1), the thumb is on the LEFT side (-X) and little finger on the RIGHT (+X).
  */
 const BASE_RIGHT_HAND_LOCAL: ReadonlyArray<[number, number, number]> = [
   // 0: Wrist
   [0.0, 0.0, 0.0],
-  // 1-4: Thumb (CMC, MCP, IP, Tip) - naturally poised slightly forward (+Z) ready to tap
-  [-0.036, 0.028, 0.014],
-  [-0.064, 0.062, 0.028],
-  [-0.072, 0.098, 0.044],
-  [-0.056, 0.128, 0.056],
+  // 1-4: Thumb (CMC, MCP, IP, Tip) — RIGHT side (+X) for Right Hand
+  [0.036, 0.028, 0.014],
+  [0.064, 0.062, 0.028],
+  [0.072, 0.098, 0.044],
+  [0.056, 0.128, 0.056],
   // 5-8: Index finger (MCP, PIP, DIP, Tip)
-  [-0.032, 0.092, 0.0],
-  [-0.036, 0.138, 0.006],
-  [-0.038, 0.168, 0.014],
-  [-0.039, 0.192, 0.021],
+  [0.032, 0.092, 0.0],
+  [0.036, 0.138, 0.006],
+  [0.038, 0.168, 0.014],
+  [0.039, 0.192, 0.021],
   // 9-12: Middle finger (MCP, PIP, DIP, Tip)
-  [-0.008, 0.098, -0.002],
-  [-0.009, 0.148, 0.005],
-  [-0.01, 0.181, 0.014],
-  [-0.01, 0.207, 0.022],
+  [0.008, 0.098, -0.002],
+  [0.009, 0.148, 0.005],
+  [0.01, 0.181, 0.014],
+  [0.01, 0.207, 0.022],
   // 13-16: Ring finger (MCP, PIP, DIP, Tip)
-  [0.017, 0.093, -0.002],
-  [0.019, 0.139, 0.005],
-  [0.02, 0.17, 0.014],
-  [0.021, 0.194, 0.021],
-  // 17-20: Little finger (MCP, PIP, DIP, Tip)
-  [0.04, 0.082, 0.001],
-  [0.045, 0.118, 0.008],
-  [0.048, 0.144, 0.016],
-  [0.05, 0.166, 0.023],
+  [-0.017, 0.093, -0.002],
+  [-0.019, 0.139, 0.005],
+  [-0.02, 0.17, 0.014],
+  [-0.021, 0.194, 0.021],
+  // 17-20: Little finger (MCP, PIP, DIP, Tip) — LEFT side (-X) for Right Hand
+  [-0.04, 0.082, 0.001],
+  [-0.045, 0.118, 0.008],
+  [-0.048, 0.144, 0.016],
+  [-0.05, 0.166, 0.023],
 ];
 
 export interface PhalanxButtonNode {
@@ -61,6 +65,7 @@ export interface PhalanxButtonNode {
   plungerMesh: THREE.Mesh;
   bezelMesh: THREE.Mesh;
   ringMat: THREE.MeshStandardMaterial;
+  topFaceMat: THREE.MeshStandardMaterial;
   hitProxy: THREE.Mesh;
   worldPosition: THREE.Vector3;
   pressDepth: number;
@@ -68,13 +73,24 @@ export interface PhalanxButtonNode {
   proximityGlow: number;
   isPressed: boolean;
   lastPressTime: number;
+  /** Pre-cached textures for zero-allocation dynamic Left Hand layer switching */
+  baseTex: THREE.CanvasTexture;
+  uvwTex?: THREE.CanvasTexture;
+  xyzTex?: THREE.CanvasTexture;
+  activeToggleTex?: THREE.CanvasTexture;
 }
 
-export class RightHandKeyboardRig {
+export class PhalanxHandKeyboardRig {
+  public readonly handedness: HandSide;
   public readonly root = new THREE.Group();
   public readonly buttons: PhalanxButtonNode[] = [];
   public readonly hitProxies: THREE.Object3D[] = [];
   public readonly thumbTipWorld = new THREE.Vector3();
+  public readonly indexTipWorld = new THREE.Vector3();
+
+  private readonly buttonSpecs: FingerButtonSpec[];
+  private readonly xMirror: number; // +1 for right hand, -1 for left hand
+  private activeLeftLayer: LeftLayerMode = 'rst';
 
   private readonly jointPositions: THREE.Vector3[] = [];
   private readonly simJoints: THREE.Vector3[] = [];
@@ -83,7 +99,6 @@ export class RightHandKeyboardRig {
   private readonly palmGroup = new THREE.Group();
   private readonly wristCollar: THREE.Group;
   private readonly thumbHaloMesh: THREE.Mesh;
-  private readonly thumbTipCore: THREE.Mesh;
 
   // Simulated thumb tap animation state
   private simTapButtonIndex: number | null = null;
@@ -94,15 +109,31 @@ export class RightHandKeyboardRig {
   private readonly simCurrentThumb = new THREE.Vector3();
 
   // Base world anchor for simulator mode
-  public readonly simAnchorPosition = new THREE.Vector3(0.05, 1.12, -0.46);
-  public readonly simAnchorEuler = new THREE.Euler(-0.22, -0.18, 0.06);
+  public readonly simAnchorPosition: THREE.Vector3;
+  public readonly simAnchorEuler: THREE.Euler;
   private readonly simAnchorQuat = new THREE.Quaternion();
 
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
-  constructor(maxAnisotropy: number) {
-    this.root.name = 'RightHandKeyboardRig';
+  constructor(handedness: HandSide, maxAnisotropy: number) {
+    this.handedness = handedness;
+    this.xMirror = handedness === 'right' ? 1 : -1;
+    this.buttonSpecs = handedness === 'right' ? RIGHT_HAND_BUTTONS : LEFT_HAND_BUTTONS;
+    this.root.name = handedness === 'right' ? 'RightHandKeyboardRig' : 'LeftHandKeyboardRig';
+
+    this.simAnchorPosition =
+      handedness === 'right'
+        ? new THREE.Vector3(0.145, 1.11, -0.45)
+        : new THREE.Vector3(-0.145, 1.11, -0.45);
+    this.simAnchorEuler =
+      handedness === 'right'
+        ? new THREE.Euler(-0.22, -0.2, 0.06)
+        : new THREE.Euler(-0.22, 0.2, -0.06);
     this.simAnchorQuat.setFromEuler(this.simAnchorEuler);
+
+    const cuffAccentHex = handedness === 'right' ? 0xd97706 : 0x0284c7;
+    const thumbAccentHex = handedness === 'right' ? 0xf59e0b : 0x38bdf8;
+    const thumbHaloHex = handedness === 'right' ? 0xfbbf24 : 0x7dd3fc;
 
     // Materials (varied roughness/metalness for crisp studio PBR separation)
     const jointMetalMat = new THREE.MeshStandardMaterial({
@@ -126,7 +157,7 @@ export class RightHandKeyboardRig {
       roughness: 0.78,
     });
     const cuffMetalMat = new THREE.MeshStandardMaterial({
-      color: 0xd97706,
+      color: cuffAccentHex,
       metalness: 0.88,
       roughness: 0.22,
     });
@@ -135,21 +166,42 @@ export class RightHandKeyboardRig {
       metalness: 0.76,
       roughness: 0.28,
     });
+    // Opaque thumb tip stylus (landmark #4) so user always sees exact contact point
     const thumbCoreMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xf59e0b,
+      color: thumbAccentHex,
+      emissive: thumbAccentHex,
       emissiveIntensity: 0.55,
       metalness: 0.4,
       roughness: 0.25,
+      transparent: false,
+      opacity: 1.0,
     });
     const thumbHaloMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xf59e0b,
+      color: thumbHaloHex,
+      emissive: thumbAccentHex,
       emissiveIntensity: 0.35,
       metalness: 0.6,
       roughness: 0.2,
+      transparent: false,
+      opacity: 1.0,
+    });
+    // Semi-transparent / translucent thumb body (joints 1-3 & bones connecting thumb to palm)
+    // so the thumb shaft never obstructs the letter keycaps while reaching across the hand!
+    const thumbTranslucentJointMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      metalness: 0.2,
+      roughness: 0.25,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.26,
+      depthWrite: false,
+    });
+    const thumbTranslucentBoneMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      metalness: 0.15,
+      roughness: 0.3,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
     });
 
     this.disposables.push(
@@ -161,6 +213,8 @@ export class RightHandKeyboardRig {
       bezelMat,
       thumbCoreMat,
       thumbHaloMat,
+      thumbTranslucentJointMat,
+      thumbTranslucentBoneMat,
     );
 
     // 1. Joint spheres (21 anatomical landmarks)
@@ -169,46 +223,76 @@ export class RightHandKeyboardRig {
 
     for (let i = 0; i < 21; i++) {
       const p = BASE_RIGHT_HAND_LOCAL[i];
-      this.jointPositions.push(new THREE.Vector3(p[0], p[1], p[2]));
-      this.simJoints.push(new THREE.Vector3(p[0], p[1], p[2]));
+      this.jointPositions.push(new THREE.Vector3(p[0] * this.xMirror, p[1], p[2]));
+      this.simJoints.push(new THREE.Vector3(p[0] * this.xMirror, p[1], p[2]));
 
       const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
       const isWrist = i === 0;
-      const mesh = new THREE.Mesh(jointGeo, i === 4 ? thumbCoreMat : jointMetalMat);
-      const radiusScale = isWrist ? 1.55 : isTip ? 0.92 : i === 5 || i === 9 || i === 13 || i === 17 ? 1.12 : 0.96;
+      const isThumbShaftJoint = i === 1 || i === 2 || i === 3;
+      const mat =
+        i === 4
+          ? thumbCoreMat
+          : isThumbShaftJoint
+            ? thumbTranslucentJointMat
+            : jointMetalMat;
+      const mesh = new THREE.Mesh(jointGeo, mat);
+      const radiusScale = isWrist
+        ? 1.55
+        : isTip
+          ? 0.92
+          : i === 5 || i === 9 || i === 13 || i === 17
+            ? 1.12
+            : 0.96;
       mesh.scale.setScalar(radiusScale);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = !isThumbShaftJoint;
+      mesh.receiveShadow = !isThumbShaftJoint;
+      if (isThumbShaftJoint) {
+        mesh.renderOrder = 2;
+      }
       this.jointMeshes.push(mesh);
       this.root.add(mesh);
     }
 
-    // Thumb tip stylus core + tactile proximity ring halo
-    this.thumbTipCore = this.jointMeshes[4];
+    // Opaque thumb tip tactile proximity halo
     const haloGeo = new THREE.TorusGeometry(0.0125, 0.0018, 12, 28);
     this.disposables.push(haloGeo);
     this.thumbHaloMesh = new THREE.Mesh(haloGeo, thumbHaloMat);
     this.root.add(this.thumbHaloMesh);
 
-    // 2. Bone segment sleeves (23 connections)
+    // 2. Bone segment sleeves (23 connections; indices 0-3 are the translucent thumb segments)
     const boneGeo = new THREE.CylinderGeometry(0.0068, 0.0076, 1.0, 12);
     this.disposables.push(boneGeo);
 
     for (let i = 0; i < HAND_BONE_CONNECTIONS.length; i++) {
-      const mesh = new THREE.Mesh(boneGeo, boneMat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      const isThumbBone = i <= 3; // [0,1], [1,2], [2,3], [3,4]
+      const mesh = new THREE.Mesh(boneGeo, isThumbBone ? thumbTranslucentBoneMat : boneMat);
+      mesh.castShadow = !isThumbBone;
+      mesh.receiveShadow = !isThumbBone;
+      if (isThumbBone) {
+        mesh.renderOrder = 2;
+      }
       this.boneMeshes.push(mesh);
       this.root.add(mesh);
     }
 
-    // 3. Sculpted composite metacarpal palm plate (ExtrudeGeometry with bevel)
+    // 3. Sculpted composite metacarpal palm plate (ExtrudeGeometry with bevel, CCW winding for both hands)
+    const xm = this.xMirror;
     const palmShape = new THREE.Shape();
-    palmShape.moveTo(-0.028, 0.008);
-    palmShape.lineTo(0.028, 0.008);
-    palmShape.quadraticCurveTo(0.044, 0.036, 0.041, 0.078);
-    palmShape.lineTo(-0.034, 0.088);
-    palmShape.quadraticCurveTo(-0.042, 0.046, -0.028, 0.008);
+    if (xm > 0) {
+      // Right Hand: thumb/index on +X (right), pinky on -X (left)
+      palmShape.moveTo(-0.028, 0.008);
+      palmShape.lineTo(0.028, 0.008);
+      palmShape.quadraticCurveTo(0.042, 0.046, 0.034, 0.088);
+      palmShape.lineTo(-0.041, 0.078);
+      palmShape.quadraticCurveTo(-0.044, 0.036, -0.028, 0.008);
+    } else {
+      // Left Hand: thumb/index on -X (left), pinky on +X (right)
+      palmShape.moveTo(-0.028, 0.008);
+      palmShape.lineTo(0.028, 0.008);
+      palmShape.quadraticCurveTo(0.044, 0.036, 0.041, 0.078);
+      palmShape.lineTo(-0.034, 0.088);
+      palmShape.quadraticCurveTo(-0.042, 0.046, -0.028, 0.008);
+    }
 
     const palmGeo = new THREE.ExtrudeGeometry(palmShape, {
       depth: 0.011,
@@ -224,13 +308,13 @@ export class RightHandKeyboardRig {
 
     const inlayGeo = new THREE.BoxGeometry(0.05, 0.052, 0.003);
     const inlayMesh = new THREE.Mesh(inlayGeo, palmInlayMat);
-    inlayMesh.position.set(0.003, 0.048, 0.0075);
+    inlayMesh.position.set(-0.003 * xm, 0.048, 0.0075);
 
     this.palmGroup.add(palmMesh, inlayMesh);
     this.root.add(this.palmGroup);
     this.disposables.push(palmGeo, inlayGeo);
 
-    // 4. Wrist precision cuff collar (composite metallic ring + chassis sleeve)
+    // 4. Wrist precision cuff collar
     this.wristCollar = new THREE.Group();
     const cuffBodyGeo = new THREE.CylinderGeometry(0.024, 0.027, 0.022, 24);
     const cuffRingGeo = new THREE.TorusGeometry(0.025, 0.0024, 12, 32);
@@ -271,35 +355,67 @@ export class RightHandKeyboardRig {
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     this.disposables.push(bezelGeo, plungerGeo, ringGeo, hitGeo, hitMat);
 
-    FINGER_BUTTONS.forEach((spec, idx) => {
+    this.buttonSpecs.forEach((spec, idx) => {
       const btnGroup = new THREE.Group();
-      btnGroup.name = `PhalanxButton_${spec.id}`;
+      btnGroup.name = `PhalanxButton_${handedness}_${spec.id}`;
 
       const bezelMesh = new THREE.Mesh(bezelGeo, bezelMat);
       bezelMesh.castShadow = true;
 
-      const capTex = createKeycapTexture(spec.displayLabel, spec.accentColor, maxAnisotropy);
+      // Pre-cache base + layer alternate textures
+      const baseTex = createKeycapTexture(spec.displayLabel, spec.accentColor, maxAnisotropy, {
+        subHint: spec.subHint,
+      });
+      this.disposables.push(baseTex);
+
+      let uvwTex: THREE.CanvasTexture | undefined;
+      let xyzTex: THREE.CanvasTexture | undefined;
+      let activeToggleTex: THREE.CanvasTexture | undefined;
+
+      if (spec.uvwLabel) {
+        uvwTex = createKeycapTexture(spec.uvwLabel, '#A78BFA', maxAnisotropy, {
+          subHint: spec.displayLabel,
+        });
+        this.disposables.push(uvwTex);
+      }
+      if (spec.xyzLabel) {
+        xyzTex = createKeycapTexture(spec.xyzLabel, '#FB7185', maxAnisotropy, {
+          subHint: spec.displayLabel,
+        });
+        this.disposables.push(xyzTex);
+      }
+      if (
+        spec.action === 'toggle-rst' ||
+        spec.action === 'toggle-uvw' ||
+        spec.action === 'toggle-xyz'
+      ) {
+        activeToggleTex = createKeycapTexture(spec.displayLabel, spec.accentColor, maxAnisotropy, {
+          isToggleActive: true,
+        });
+        this.disposables.push(activeToggleTex);
+      }
+
       const sidePlungerMat = new THREE.MeshStandardMaterial({
         color: 0x1e293b,
         metalness: 0.45,
         roughness: 0.42,
       });
-      const topPlungerMat = new THREE.MeshStandardMaterial({
-        map: capTex,
+      const startsLatched = handedness === 'left' && spec.action === 'toggle-rst';
+      const topFaceMat = new THREE.MeshStandardMaterial({
+        map: startsLatched && activeToggleTex ? activeToggleTex : baseTex,
         metalness: 0.15,
         roughness: 0.36,
         emissive: new THREE.Color(spec.accentHex),
-        emissiveIntensity: 0.06,
+        emissiveIntensity: startsLatched ? 0.45 : 0.06,
       });
-      this.disposables.push(capTex, sidePlungerMat, topPlungerMat);
+      this.disposables.push(sidePlungerMat, topFaceMat);
 
-      // BoxGeometry material order: +x, -x, +y, -y, +z (front face), -z
       const plungerMesh = new THREE.Mesh(plungerGeo, [
         sidePlungerMat,
         sidePlungerMat,
         sidePlungerMat,
         sidePlungerMat,
-        topPlungerMat,
+        topFaceMat,
         sidePlungerMat,
       ]);
       plungerMesh.position.z = 0.0048;
@@ -323,6 +439,7 @@ export class RightHandKeyboardRig {
       hitProxy.position.z = 0.005;
       hitProxy.userData = {
         interactionType: 'phalanx-button',
+        hand: handedness,
         buttonIndex: idx,
         buttonSpec: spec,
       };
@@ -337,6 +454,7 @@ export class RightHandKeyboardRig {
         plungerMesh,
         bezelMesh,
         ringMat,
+        topFaceMat,
         hitProxy,
         worldPosition: new THREE.Vector3(),
         pressDepth: 0,
@@ -344,11 +462,61 @@ export class RightHandKeyboardRig {
         proximityGlow: 0,
         isPressed: false,
         lastPressTime: 0,
+        baseTex,
+        uvwTex,
+        xyzTex,
+        activeToggleTex,
       });
     });
 
     // Initialize default simulated pose
     this.updateSimulatedPose(0, 0.016);
+  }
+
+  /**
+   * Updates the Left Ring keycap faces and Little toggle indicators instantly
+   * when toggling RST, UVW, or XYZ layer modes.
+   */
+  public setLeftLayerMode(mode: LeftLayerMode): void {
+    if (this.handedness !== 'left' || this.activeLeftLayer === mode) return;
+    this.activeLeftLayer = mode;
+
+    for (const btn of this.buttons) {
+      if (btn.spec.action === 'toggle-rst' && btn.activeToggleTex) {
+        const active = mode === 'rst';
+        btn.topFaceMat.map = active ? btn.activeToggleTex : btn.baseTex;
+        btn.topFaceMat.emissiveIntensity = active ? 0.5 : 0.06;
+        btn.topFaceMat.needsUpdate = true;
+      } else if (btn.spec.action === 'toggle-uvw' && btn.activeToggleTex) {
+        const active = mode === 'uvw';
+        btn.topFaceMat.map = active ? btn.activeToggleTex : btn.baseTex;
+        btn.topFaceMat.emissiveIntensity = active ? 0.5 : 0.06;
+        btn.topFaceMat.needsUpdate = true;
+      } else if (btn.spec.action === 'toggle-xyz' && btn.activeToggleTex) {
+        const active = mode === 'xyz';
+        btn.topFaceMat.map = active ? btn.activeToggleTex : btn.baseTex;
+        btn.topFaceMat.emissiveIntensity = active ? 0.5 : 0.06;
+        btn.topFaceMat.needsUpdate = true;
+      } else if (btn.uvwTex && btn.xyzTex) {
+        if (mode === 'uvw') {
+          btn.topFaceMat.map = btn.uvwTex;
+          btn.topFaceMat.emissive.setHex(0xa78bfa);
+          btn.ringMat.color.setHex(0xa78bfa);
+          btn.ringMat.emissive.setHex(0xa78bfa);
+        } else if (mode === 'xyz') {
+          btn.topFaceMat.map = btn.xyzTex;
+          btn.topFaceMat.emissive.setHex(0xfb7185);
+          btn.ringMat.color.setHex(0xfb7185);
+          btn.ringMat.emissive.setHex(0xfb7185);
+        } else {
+          btn.topFaceMat.map = btn.baseTex;
+          btn.topFaceMat.emissive.setHex(btn.spec.accentHex);
+          btn.ringMat.color.setHex(btn.spec.accentHex);
+          btn.ringMat.emissive.setHex(btn.spec.accentHex);
+        }
+        btn.topFaceMat.needsUpdate = true;
+      }
+    }
   }
 
   /**
@@ -363,24 +531,43 @@ export class RightHandKeyboardRig {
     btn.targetPressDepth = 1.0;
   }
 
+  private computePalmNormal(joints: ReadonlyArray<THREE.Vector3>, out: THREE.Vector3): THREE.Vector3 {
+    _v1.subVectors(joints[5], joints[0]); // wrist -> index MCP
+    _v2.subVectors(joints[17], joints[0]); // wrist -> pinky MCP
+    // Anatomically true palmar normal pointing OUT of the palm (toward face/camera):
+    // Right hand (thumb/index on +X, pinky on -X): (wrist->index) x (wrist->pinky) = +Z
+    // Left hand  (thumb/index on -X, pinky on +X): (wrist->pinky) x (wrist->index) = +Z
+    if (this.handedness === 'right') {
+      out.crossVectors(_v1, _v2);
+    } else {
+      out.crossVectors(_v2, _v1);
+    }
+    if (out.lengthSq() < 1e-8) {
+      out.set(0, 0, 1);
+    } else {
+      out.normalize();
+    }
+    return out;
+  }
+
   /**
-   * Generates a lifelike resting + animated right-hand pose in world coordinates
+   * Generates a lifelike resting + animated hand pose in world coordinates
    * when live WebXR/MediaPipe tracking isn't feeding joints.
    */
   public updateSimulatedPose(elapsedTime: number, dt: number): void {
     this.simAnchorQuat.setFromEuler(this.simAnchorEuler);
-    const breathY = Math.sin(elapsedTime * 1.4) * 0.0045;
-    const swayZ = Math.cos(elapsedTime * 0.9) * 0.003;
+    const phaseOffset = this.handedness === 'right' ? 0 : 1.1;
+    const breathY = Math.sin(elapsedTime * 1.4 + phaseOffset) * 0.0042;
+    const swayZ = Math.cos(elapsedTime * 0.9 + phaseOffset) * 0.0028;
 
     for (let i = 0; i < 21; i++) {
       const base = BASE_RIGHT_HAND_LOCAL[i];
-      _v1.set(base[0], base[1], base[2]);
+      _v1.set(base[0] * this.xMirror, base[1], base[2]);
 
-      // Gentle finger micro-life sway
       if (i >= 5) {
         const fingerIdx = Math.floor((i - 5) / 4);
         const segIdx = (i - 5) % 4;
-        _v1.z += Math.sin(elapsedTime * 1.6 + fingerIdx * 0.7) * 0.0012 * segIdx;
+        _v1.z += Math.sin(elapsedTime * 1.6 + fingerIdx * 0.7 + phaseOffset) * 0.0012 * segIdx;
       }
 
       _v1.applyQuaternion(this.simAnchorQuat);
@@ -394,20 +581,15 @@ export class RightHandKeyboardRig {
     if (this.simTapButtonIndex !== null) {
       this.simTapElapsed += dt;
       const t = Math.min(1, this.simTapElapsed / this.simTapDuration);
-      const spec = FINGER_BUTTONS[this.simTapButtonIndex];
+      const spec = this.buttonSpecs[this.simTapButtonIndex];
 
-      // Compute exact live midpoint of the target segment in world space
       _vA.copy(this.simJoints[spec.mpLandmarkA]);
       _vB.copy(this.simJoints[spec.mpLandmarkB]);
       this.simThumbTarget.addVectors(_vA, _vB).multiplyScalar(0.5);
 
-      // Offset slightly toward palm normal
-      _v1.subVectors(this.simJoints[5], this.simJoints[0]);
-      _v2.subVectors(this.simJoints[17], this.simJoints[0]);
-      _vPalmNormal.crossVectors(_v2, _v1).normalize();
+      this.computePalmNormal(this.simJoints, _vPalmNormal);
       this.simThumbTarget.addScaledVector(_vPalmNormal, 0.015);
 
-      // Smooth bell curve (reach in first 45%, contact hold 15%, smooth return 40%)
       let reach = 0;
       if (t < 0.45) {
         const p = t / 0.45;
@@ -420,10 +602,8 @@ export class RightHandKeyboardRig {
       }
 
       this.simCurrentThumb.lerpVectors(this.simJoints[4], this.simThumbTarget, reach);
-      // Slight arc forward so thumb doesn't pass through palm
       this.simCurrentThumb.addScaledVector(_vPalmNormal, Math.sin(reach * Math.PI) * 0.018);
 
-      // Pull thumb IP joint (3) and MCP joint (2) naturally along with thumb tip (4)
       this.simJoints[4].copy(this.simCurrentThumb);
       this.simJoints[3].lerp(this.simCurrentThumb, reach * 0.48);
       this.simJoints[2].lerp(this.simJoints[3], reach * 0.25);
@@ -437,9 +617,8 @@ export class RightHandKeyboardRig {
   }
 
   /**
-   * Core kinematics update: takes 21 world-space right-hand landmark positions
-   * (from WebXR XRHand, MediaPipe HandLandmarker, or Simulator) and aligns
-   * every bone, palm plate, thumb stylus, and all 12 phalanx buttons accurately.
+   * Core kinematics update: takes 21 world-space landmark positions
+   * and aligns every bone, palm plate, thumb stylus, and all 12 phalanx buttons accurately.
    */
   public updateFromJointPositions(joints: ReadonlyArray<THREE.Vector3>, dt: number): void {
     if (joints.length < 21) return;
@@ -449,19 +628,11 @@ export class RightHandKeyboardRig {
       this.jointMeshes[i].position.copy(joints[i]);
     }
 
-    // Compute hand coordinate basis from wrist (0), index MCP (5), pinky MCP (17)
-    _v1.subVectors(joints[5], joints[0]); // wrist -> index base
-    _v2.subVectors(joints[17], joints[0]); // wrist -> pinky base
-    // For right hand: (wrist->pinky) x (wrist->index) points outward from the palmar (inner) face!
-    _vPalmNormal.crossVectors(_v2, _v1);
-    if (_vPalmNormal.lengthSq() < 1e-8) {
-      _vPalmNormal.set(0, 0, 1);
-    } else {
-      _vPalmNormal.normalize();
-    }
+    this.computePalmNormal(joints, _vPalmNormal);
 
     // Orient thumb stylus halo to face palm normal
     this.thumbTipWorld.copy(joints[4]);
+    this.indexTipWorld.copy(joints[8]);
     this.thumbHaloMesh.position.copy(joints[4]);
     _quat.setFromUnitVectors(_up, _vPalmNormal);
     this.thumbHaloMesh.quaternion.copy(_quat);
@@ -491,9 +662,9 @@ export class RightHandKeyboardRig {
     // Orient composite palm chassis & wrist collar
     const handSpan = joints[0].distanceTo(joints[9]);
     const handScale = THREE.MathUtils.clamp(handSpan / 0.098, 0.65, 1.45);
-    _vBoneDir.subVectors(joints[9], joints[0]).normalize(); // +Y axis along middle metacarpal
-    _vSide.crossVectors(_vBoneDir, _vPalmNormal).normalize(); // +X axis toward pinky
-    _vOrthoNormal.crossVectors(_vSide, _vBoneDir).normalize(); // +Z axis palmar normal
+    _vBoneDir.subVectors(joints[9], joints[0]).normalize();
+    _vSide.crossVectors(_vBoneDir, _vPalmNormal).normalize();
+    _vOrthoNormal.crossVectors(_vSide, _vBoneDir).normalize();
     _mat4.makeBasis(_vSide, _vBoneDir, _vOrthoNormal);
 
     this.palmGroup.position.copy(joints[0]);
@@ -504,7 +675,7 @@ export class RightHandKeyboardRig {
     this.wristCollar.quaternion.copy(this.palmGroup.quaternion);
     this.wristCollar.scale.setScalar(handScale);
 
-    // Position & orient all 12 phalanx buttons at the EXACT segment midpoints!
+    // Position & orient all 12 phalanx buttons at EXACT segment midpoints
     const safeDt = Math.min(dt, 0.05);
     for (let i = 0; i < this.buttons.length; i++) {
       const btn = this.buttons[i];
@@ -517,7 +688,6 @@ export class RightHandKeyboardRig {
       // Midpoint between joint A and joint B
       _vMid.addVectors(_vA, _vB).multiplyScalar(0.5);
 
-      // Compute orthogonal basis aligned with the bone (+Y along finger toward tip, +Z facing palm normal)
       if (segLen > 0.001) {
         _vBoneDir.subVectors(_vB, _vA).divideScalar(segLen);
       } else {
@@ -532,15 +702,13 @@ export class RightHandKeyboardRig {
       _vOrthoNormal.crossVectors(_vSide, _vBoneDir).normalize();
       _mat4.makeBasis(_vSide, _vBoneDir, _vOrthoNormal);
 
-      // Offset slightly onto the palmar surface (+9mm) so thumb taps cleanly without clipping bone
+      // Offset slightly onto the palmar surface (+9mm)
       btn.group.position.copy(_vMid).addScaledVector(_vOrthoNormal, 0.009 * handScale);
       btn.group.quaternion.setFromRotationMatrix(_mat4);
 
-      // Scale keycap proportionally to actual finger segment length so keys stay neat and non-overlapping
       const keyScale = THREE.MathUtils.clamp((segLen / 0.028) * 0.92, 0.62, 1.15);
       btn.group.scale.setScalar(keyScale);
 
-      // Store exact world contact surface position for distance/tap detection
       btn.worldPosition.copy(btn.group.position).addScaledVector(_vOrthoNormal, 0.006 * keyScale);
 
       // Smooth spring-damped button plunger animation & glow decay
@@ -548,16 +716,20 @@ export class RightHandKeyboardRig {
       btn.targetPressDepth = THREE.MathUtils.damp(btn.targetPressDepth, 0, 10, safeDt);
       btn.plungerMesh.position.z = 0.0048 - btn.pressDepth * 0.0028;
 
-      const topMat = (btn.plungerMesh.material as THREE.MeshStandardMaterial[])[4];
+      const isLatchedToggle =
+        (btn.spec.action === 'toggle-rst' && this.activeLeftLayer === 'rst') ||
+        (btn.spec.action === 'toggle-uvw' && this.activeLeftLayer === 'uvw') ||
+        (btn.spec.action === 'toggle-xyz' && this.activeLeftLayer === 'xyz');
+      const baseGlow = isLatchedToggle ? 0.45 : 0.06;
       const glowTarget = Math.max(btn.proximityGlow, btn.pressDepth);
-      topMat.emissiveIntensity = 0.06 + glowTarget * 0.72;
-      btn.ringMat.emissiveIntensity = 0.2 + glowTarget * 1.1;
-      btn.ringMat.opacity = 0.35 + glowTarget * 0.65;
+      btn.topFaceMat.emissiveIntensity = baseGlow + glowTarget * 0.68;
+      btn.ringMat.emissiveIntensity = (isLatchedToggle ? 0.75 : 0.2) + glowTarget * 1.1;
+      btn.ringMat.opacity = (isLatchedToggle ? 0.85 : 0.35) + glowTarget * 0.65;
     }
   }
 
   /**
-   * Evaluates distances from active tapping fingertips (right thumb tip, and optional left index tip)
+   * Evaluates distances from active tapping fingertips (same-hand thumb tip + optional opposite index tip)
    * to all 12 phalanx buttons with configurable threshold, hysteresis release, and debounce.
    */
   public evaluateTaps(
@@ -589,26 +761,22 @@ export class RightHandKeyboardRig {
         globalClosestId = btn.spec.id;
       }
 
-      // Smooth proximity illumination
       btn.proximityGlow = THREE.MathUtils.clamp(
         1 - (minDist - thresholdMeters) / (proximityRange - thresholdMeters),
         0,
         1,
       );
 
-      // Release hysteresis
       if (btn.isPressed && minDist > releaseMeters) {
         btn.isPressed = false;
       }
 
-      // Track closest unpressed button below activation threshold
       if (!btn.isPressed && minDist < thresholdMeters && minDist < candidateDist) {
         candidateDist = minDist;
         candidateIdx = i;
       }
     }
 
-    // Only trigger the single closest button to avoid accidental adjacent-segment double taps
     if (candidateIdx >= 0) {
       const btn = this.buttons[candidateIdx];
       if (nowMs - btn.lastPressTime > debounceMs) {
@@ -623,98 +791,6 @@ export class RightHandKeyboardRig {
       closestId: globalClosestDist < 0.14 ? globalClosestId : null,
       closestDistanceMm: globalClosestDist < 0.14 ? Math.round(globalClosestDist * 1000) : null,
     };
-  }
-
-  public flashButton(buttonIndex: number): void {
-    const btn = this.buttons[buttonIndex];
-    if (btn) {
-      btn.targetPressDepth = 1.0;
-    }
-  }
-
-  public dispose(): void {
-    this.disposables.forEach((d) => d.dispose());
-  }
-}
-
-/**
- * Lightweight articulated Left Hand visualization for two-handed tapping or VR menu poking.
- */
-export class LeftPointerHandRig {
-  public readonly root = new THREE.Group();
-  public readonly indexTipWorld = new THREE.Vector3();
-  private readonly jointMeshes: THREE.Mesh[] = [];
-  private readonly boneMeshes: THREE.Mesh[] = [];
-  private readonly disposables: Array<{ dispose: () => void }> = [];
-
-  constructor() {
-    this.root.name = 'LeftPointerHandRig';
-    this.root.visible = false;
-
-    const jointGeo = new THREE.SphereGeometry(0.0075, 12, 10);
-    const boneGeo = new THREE.CylinderGeometry(0.0058, 0.0064, 1, 10);
-    const jointMat = new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      metalness: 0.72,
-      roughness: 0.3,
-    });
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x38bdf8,
-      emissiveIntensity: 0.55,
-      metalness: 0.4,
-      roughness: 0.25,
-    });
-    const boneMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      metalness: 0.3,
-      roughness: 0.6,
-    });
-
-    this.disposables.push(jointGeo, boneGeo, jointMat, tipMat, boneMat);
-
-    for (let i = 0; i < 21; i++) {
-      const m = new THREE.Mesh(jointGeo, i === 8 ? tipMat : jointMat);
-      this.jointMeshes.push(m);
-      this.root.add(m);
-    }
-
-    for (let i = 0; i < HAND_BONE_CONNECTIONS.length; i++) {
-      const m = new THREE.Mesh(boneGeo, boneMat);
-      this.boneMeshes.push(m);
-      this.root.add(m);
-    }
-  }
-
-  public updateFromJointPositions(joints: ReadonlyArray<THREE.Vector3>): void {
-    if (joints.length < 21) return;
-    this.root.visible = true;
-    for (let i = 0; i < 21; i++) {
-      this.jointMeshes[i].position.copy(joints[i]);
-    }
-    this.indexTipWorld.copy(joints[8]);
-
-    for (let i = 0; i < HAND_BONE_CONNECTIONS.length; i++) {
-      const [a, b] = HAND_BONE_CONNECTIONS[i];
-      _vA.copy(joints[a]);
-      _vB.copy(joints[b]);
-      const dist = _vA.distanceTo(_vB);
-      const mesh = this.boneMeshes[i];
-      if (dist > 0.001) {
-        mesh.visible = true;
-        _vMid.addVectors(_vA, _vB).multiplyScalar(0.5);
-        mesh.position.copy(_vMid);
-        _vBoneDir.subVectors(_vB, _vA).divideScalar(dist);
-        mesh.quaternion.setFromUnitVectors(_up, _vBoneDir);
-        mesh.scale.set(0.85, dist, 0.85);
-      } else {
-        mesh.visible = false;
-      }
-    }
-  }
-
-  public hide(): void {
-    this.root.visible = false;
   }
 
   public dispose(): void {

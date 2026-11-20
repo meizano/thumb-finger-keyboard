@@ -2,17 +2,22 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  AIEnginePreference,
   AppScene,
   CameraPreset,
-  FINGER_BUTTONS,
   FingerButtonSpec,
+  HandSide,
+  LEFT_HAND_BUTTONS,
+  LeftLayerMode,
   PRACTICE_PHRASES,
+  resolveButtonOutput,
+  RIGHT_HAND_BUTTONS,
   SceneSnapshot,
   TrackingState,
   TypingMetrics,
   XR_JOINT_FOR_LANDMARK,
 } from '../data/keyboardLayout';
-import { LeftPointerHandRig, RightHandKeyboardRig } from './handRig';
+import { PhalanxHandKeyboardRig } from './handRig';
 import { MediaPipeHandTracker } from './mediapipeTracker';
 import { TactileSoundEngine } from './sound';
 import {
@@ -37,7 +42,12 @@ interface InteractiveSpatialTarget {
   group: THREE.Group;
   sceneScope: 'landing' | 'workspace';
   onActivate: () => void;
-  redraw: (hovered: boolean, dwellProgress: number, overrideLabel?: string) => void;
+  redraw: (
+    hovered: boolean,
+    dwellProgress: number,
+    overrideLabel?: string,
+    activeHighlight?: boolean,
+  ) => void;
   baseZ: number;
   hovered: boolean;
   lastDwellBucket: number;
@@ -47,14 +57,14 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  ergonomic: { pos: [0.02, 1.42, 0.04], target: [0.02, 1.31, -0.78] },
-  closeup: { pos: [-0.02, 1.24, -0.14], target: [0.04, 1.21, -0.45] },
-  overview: { pos: [0.46, 1.62, 0.28], target: [0.0, 1.28, -0.72] },
-  console: { pos: [0.0, 1.52, -0.18], target: [0.0, 1.44, -1.16] },
+  ergonomic: { pos: [0.0, 1.44, 0.14], target: [0.0, 1.31, -0.78] },
+  closeup: { pos: [0.0, 1.24, -0.04], target: [0.0, 1.2, -0.45] },
+  overview: { pos: [0.5, 1.64, 0.34], target: [0.0, 1.28, -0.72] },
+  console: { pos: [0.0, 1.54, -0.14], target: [0.0, 1.44, -1.16] },
 };
 
 const LANDING_CAMERA = {
-  pos: [0.0, 1.48, 0.24] as [number, number, number],
+  pos: [0.0, 1.48, 0.44] as [number, number, number],
   target: [0.0, 1.38, -1.45] as [number, number, number],
 };
 
@@ -79,13 +89,16 @@ export class VRSceneManager {
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
+  private readonly vrBgColor = new THREE.Color(0x0b0f17);
+  private readonly vrFog = new THREE.FogExp2(0x0b0f17, 0.085);
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly clock = new THREE.Clock();
 
   private readonly sound = new TactileSoundEngine();
-  private readonly rightHand: RightHandKeyboardRig;
-  private readonly leftHand: LeftPointerHandRig;
+  private readonly rightHand: PhalanxHandKeyboardRig;
+  private readonly leftHand: PhalanxHandKeyboardRig;
+  private readonly allKeyHitProxies: THREE.Object3D[] = [];
   public readonly mediapipe = new MediaPipeHandTracker();
 
   // Scene hierarchy groups
@@ -100,9 +113,12 @@ export class VRSceneManager {
   private consoleDirty = true;
   private lastConsoleRedrawTime = 0;
 
-  // Interactive spatial UI targets (Landing cards + Workspace 3D buttons)
+  // Interactive spatial UI targets
   private readonly spatialTargets: InteractiveSpatialTarget[] = [];
-  private action5Target: InteractiveSpatialTarget | null = null;
+  private demoWorkspaceTarget: InteractiveSpatialTarget | null = null;
+  private cameraWorkspaceTarget: InteractiveSpatialTarget | null = null;
+  private mrWorkspaceTarget: InteractiveSpatialTarget | null = null;
+  private mrLandingTarget: InteractiveSpatialTarget | null = null;
 
   // Raycasting & Input
   private readonly raycaster = new THREE.Raycaster();
@@ -132,11 +148,15 @@ export class VRSceneManager {
   private xrPinchLatch = [false, false];
   private xrPokeCooldownUntil = 0;
   private currentXRSession: XRSession | null = null;
+  private currentXRMode: 'immersive-vr' | 'immersive-ar' | null = null;
 
   // Application state
   private currentScene: AppScene = 'landing';
   private inXR = false;
   private xrSupported = false;
+  private arSupported = false;
+  private mixedReality = false;
+  private leftLayer: LeftLayerMode = 'rst';
   private trackingState: TrackingState = 'simulator';
   private gazeEnabled = false;
   private tapThresholdMm = 19;
@@ -154,7 +174,7 @@ export class VRSceneManager {
   private closestDistanceMm: number | null = null;
 
   private demoRunning = false;
-  private demoQueue: string[] = [];
+  private demoQueue: Array<{ hand: HandSide; buttonIndex: number }> = [];
   private demoTimer = 0;
 
   // Camera transition state
@@ -173,8 +193,9 @@ export class VRSceneManager {
     this.onSnapshot = onSnapshot;
     this.isSoftwareGl = detectSoftwareWebGL();
 
-    // 1. Renderer setup with modern color pipeline & software WebGL guard
+    // 1. Renderer setup with alpha: true for Mixed Reality passthrough transparency!
     this.renderer = new THREE.WebGLRenderer({
+      alpha: true,
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
@@ -184,6 +205,7 @@ export class VRSceneManager {
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     );
+    this.renderer.setClearColor(0x0b0f17, 1);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.xr.enabled = true;
@@ -199,8 +221,8 @@ export class VRSceneManager {
 
     // 2. Scene, Studio Environment Map, Fog
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b0f17);
-    this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.085);
+    this.scene.background = this.vrBgColor;
+    this.scene.fog = this.vrFog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -231,11 +253,12 @@ export class VRSceneManager {
     // 4. Lighting & Grounded XR Studio Environment
     this.buildLightingAndStudio(maxAniso);
 
-    // 5. Hand Rigs (Right 12-Button Phalanx Keyboard + Left Pointer)
-    this.rightHand = new RightHandKeyboardRig(maxAniso);
-    this.leftHand = new LeftPointerHandRig();
+    // 5. Dual 12-Button Hand Rigs (Right: A-K Space | Left: L-T, UVW, XYZ, '.')
+    this.rightHand = new PhalanxHandKeyboardRig('right', maxAniso);
+    this.leftHand = new PhalanxHandKeyboardRig('left', maxAniso);
     this.scene.add(this.rightHand.root);
     this.scene.add(this.leftHand.root);
+    this.allKeyHitProxies.push(...this.rightHand.hitProxies, ...this.leftHand.hitProxies);
 
     // 6. Landing Page 3D Spatial UI
     this.buildLandingScene(maxAniso);
@@ -247,7 +270,7 @@ export class VRSceneManager {
     this.scene.add(this.workspaceGroup);
     this.workspaceGroup.visible = false;
 
-    // 8. Gaze Dwell Reticle (attached to camera) & AI Hand Pointer Cursor
+    // 8. Gaze Dwell Reticle & AI Hand Pointer Cursor
     this.buildGazeReticle();
     const aiCurGeo = new THREE.RingGeometry(0.014, 0.022, 24);
     const aiCurMat = new THREE.MeshBasicMaterial({
@@ -267,13 +290,12 @@ export class VRSceneManager {
     // 10. Event listeners
     this.bindEvents();
 
-    // Check WebXR immersive-vr capability
+    // Check WebXR VR & AR (Mixed Reality) support
     this.checkXRSupport();
 
-    // Position preview hand on landing pedestal
+    // Position dual preview hands on landing
     this.applyHandAnchorForScene('landing');
 
-    // Pre-warm shaders on GPU
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -283,8 +305,7 @@ export class VRSceneManager {
   }
 
   private buildLightingAndStudio(maxAniso: number): void {
-    // 3-point warm/cool studio rig
-    const hemi = new THREE.HemisphereLight(0xb8d4ff, 0x161f30, 0.78);
+    const hemi = new THREE.HemisphereLight(0xb8d4ff, 0x161f30, 0.8);
     this.scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff3e0, 1.55);
@@ -307,7 +328,7 @@ export class VRSceneManager {
     rimLight.position.set(-2.4, 2.5, -2.6);
     this.scene.add(rimLight);
 
-    // Architectural calibration floor (y = 0)
+    // Architectural calibration floor (hidden in Mixed Reality passthrough!)
     const floorTex = createFloorGridTexture(maxAniso);
     const floorGeo = new THREE.CircleGeometry(9.5, 64);
     floorGeo.rotateX(-Math.PI / 2);
@@ -321,7 +342,6 @@ export class VRSceneManager {
     this.labEnvGroup.add(floor);
     this.disposables.push(floorTex, floorGeo, floorMat);
 
-    // Subtle elevated center standing calibration dais (grounded flush at y=0, +0.02 offset)
     const daisGeo = new THREE.CylinderGeometry(1.45, 1.56, 0.024, 48);
     const daisMat = new THREE.MeshStandardMaterial({
       color: 0x111827,
@@ -347,7 +367,7 @@ export class VRSceneManager {
     this.labEnvGroup.add(daisTrim);
     this.disposables.push(daisGeo, daisMat, daisTrimGeo, daisTrimMat);
 
-    // 6 composite architectural lab perimeter columns (3-part: plinth, shaft, cap)
+    // 6 composite architectural lab perimeter columns
     const plinthGeo = new THREE.CylinderGeometry(0.14, 0.17, 0.16, 16);
     const shaftGeo = new THREE.CylinderGeometry(0.055, 0.065, 3.2, 16);
     const ringGeo = new THREE.TorusGeometry(0.075, 0.009, 10, 24);
@@ -387,53 +407,51 @@ export class VRSceneManager {
   private buildLandingScene(maxAniso: number): void {
     // 1. Floating VR Title Banner
     const headerTex = createLandingHeaderTexture(maxAniso);
-    const headerGeo = new THREE.PlaneGeometry(1.75, 0.35);
+    const headerGeo = new THREE.PlaneGeometry(1.85, 0.35);
     const headerMat = new THREE.MeshBasicMaterial({
       map: headerTex,
       transparent: true,
     });
     const headerMesh = new THREE.Mesh(headerGeo, headerMat);
-    headerMesh.position.set(0, 2.06, -1.62);
+    headerMesh.position.set(0, 2.08, -1.62);
     this.landingGroup.add(headerMesh);
     this.disposables.push(headerTex, headerGeo, headerMat);
 
-    // 2. Two Sculpted 3D Spatial Portal Cards (Version 1 Native & Version 2 AI)
+    // 2. Three Sculpted 3D Spatial Portal Cards in an Ergonomic Curved Arc
     const createPortalCard = (
       id: string,
       xPos: number,
+      zPos: number,
       rotY: number,
       options: Parameters<typeof createPortalCardCanvas>[0],
       onActivate: () => void,
     ) => {
       const group = new THREE.Group();
-      group.position.set(xPos, 1.46, -1.52);
+      group.position.set(xPos, 1.48, zPos);
       group.rotation.y = rotY;
 
-      const cardW = 0.94;
-      const cardH = 0.62;
+      const cardW = 0.74;
+      const cardH = 0.50;
 
-      // Composite backing frame chassis
-      const chassisGeo = new THREE.BoxGeometry(cardW + 0.036, cardH + 0.036, 0.026);
+      const chassisGeo = new THREE.BoxGeometry(cardW + 0.032, cardH + 0.032, 0.024);
       const chassisMat = new THREE.MeshStandardMaterial({
         color: 0x0f172a,
         metalness: 0.72,
         roughness: 0.3,
       });
       const chassis = new THREE.Mesh(chassisGeo, chassisMat);
-      chassis.position.z = -0.015;
+      chassis.position.z = -0.014;
       chassis.castShadow = true;
 
-      // Thin brushed metallic accent frame lip
-      const lipGeo = new THREE.BoxGeometry(cardW + 0.044, cardH + 0.044, 0.008);
+      const lipGeo = new THREE.BoxGeometry(cardW + 0.04, cardH + 0.04, 0.008);
       const lipMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(options.accentColor),
         metalness: 0.85,
         roughness: 0.25,
       });
       const lip = new THREE.Mesh(lipGeo, lipMat);
-      lip.position.z = -0.024;
+      lip.position.z = -0.022;
 
-      // Front crisp canvas face
       const cardCanvas = createPortalCardCanvas(options, maxAniso);
       const faceGeo = new THREE.PlaneGeometry(cardW, cardH);
       const faceMat = new THREE.MeshBasicMaterial({
@@ -463,7 +481,7 @@ export class VRSceneManager {
         sceneScope: 'landing',
         onActivate,
         redraw: cardCanvas.redraw,
-        baseZ: -1.52,
+        baseZ: zPos,
         hovered: false,
         lastDwellBucket: -1,
       });
@@ -471,53 +489,114 @@ export class VRSceneManager {
 
     createPortalCard(
       'select-native',
-      -0.54,
-      0.22,
+      -0.8,
+      -1.46,
+      0.28,
       {
         versionTag: 'VERSION 01 · WEBXR NATIVE',
         title: 'Native Hand Tracking',
-        subtitle: 'Direct XRHand 25-joint skeletal midpoint alignment',
+        subtitle: 'Dual-hand XRHand 25-joint skeletal midpoint keyboard',
         bullets: [
-          'Zero-latency Quest 3 native WebXR hand joints',
-          'Thumb-to-phalanx & left-index tap recognition',
-          'Includes 3D interactive simulator on PC & mobile',
+          'Right A–K + Space · Left L–Q, Ring R–Z, Little RST/UVW/XYZ',
+          'VR Studio + Quest 3 Mixed Reality passthrough',
+          'Includes Auto Demo & dual-hand 3D simulator',
         ],
-        devices: 'META QUEST 3  ·  PCVR LINK  ·  WEBXR',
+        devices: 'META QUEST 3  ·  MIXED REALITY  ·  WEBXR',
         accentColor: '#F59E0B',
-        ctaLabel: 'Launch Native WebXR Version',
+        ctaLabel: 'Launch Native WebXR',
       },
       () => this.setScene('native'),
     );
 
     createPortalCard(
       'select-ai',
-      0.54,
-      -0.22,
+      0.0,
+      -1.58,
+      0.0,
       {
         versionTag: 'VERSION 02 · MEDIAPIPE AI',
-        title: 'AI Vision Hand Tracking',
-        subtitle: 'Real-time 21-landmark 3D camera hand inference',
+        title: 'MediaPipe Vision',
+        subtitle: 'Local exact-version WASM 21-landmark hand tracking',
         bullets: [
-          'Powered by MediaPipe HandLandmarker model',
-          'Front & rear camera support for S25 Edge & PC',
-          'Works in standard browser without XR headset',
+          'Tracks both hands via local MediaPipe WASM (CPU/GPU)',
+          'Automatic TensorFlow.js failover + Auto Demo',
+          'Front & Rear camera + Mixed Reality passthrough',
         ],
-        devices: 'SAMSUNG S25 EDGE  ·  LEGION 5 WEBCAM  ·  VR',
+        devices: 'DESKTOP WEBCAM  ·  MOBILE CHROME  ·  MR',
         accentColor: '#38BDF8',
-        ctaLabel: 'Launch AI Vision Version',
+        ctaLabel: 'Launch MediaPipe AI',
       },
       () => this.setScene('ai'),
     );
 
-    // Subtle calibration ring beneath the live preview hand on the landing page
-    const previewRingGeo = new THREE.TorusGeometry(0.15, 0.004, 12, 48);
+    createPortalCard(
+      'select-tfjs',
+      0.8,
+      -1.46,
+      -0.28,
+      {
+        versionTag: 'VERSION 03 · TENSORFLOW.JS',
+        title: 'TF.js HandPose',
+        subtitle: 'Pure JS/WebGL HandPose · zero MediaPipe WASM',
+        bullets: [
+          'Rear Camera default (auto fallback to Front Camera)',
+          'Built for Android Chrome (Samsung S25 Edge) & PC',
+          'Includes Auto Demo + Mixed Reality passthrough',
+        ],
+        devices: 'SAMSUNG S25 EDGE  ·  REAR CAM  ·  TF.JS',
+        accentColor: '#A78BFA',
+        ctaLabel: 'Launch TF.js HandPose',
+      },
+      () => this.setScene('tfjs'),
+    );
+
+    // 3. Spatial Mixed Reality Toggle Button right on the VR Landing Page
+    const mrBtnW = 0.42;
+    const mrBtnH = 0.088;
+    const mrGrp = new THREE.Group();
+    mrGrp.position.set(0, 1.07, -1.46);
+    const mrBackGeo = new THREE.BoxGeometry(mrBtnW + 0.012, mrBtnH + 0.012, 0.02);
+    const mrBackMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      metalness: 0.72,
+      roughness: 0.3,
+    });
+    const mrBack = new THREE.Mesh(mrBackGeo, mrBackMat);
+    mrBack.position.z = -0.011;
+
+    const mrCanvas = createSpatialButtonCanvas('Mixed Reality: Off', '#10B981', maxAniso, false);
+    const mrFaceGeo = new THREE.PlaneGeometry(mrBtnW, mrBtnH);
+    const mrFaceMat = new THREE.MeshBasicMaterial({ map: mrCanvas.texture, transparent: true });
+    const mrFace = new THREE.Mesh(mrFaceGeo, mrFaceMat);
+    mrFace.position.z = 0.002;
+    mrFace.userData = { interactionType: 'spatial-target', targetId: 'landing-mr-toggle' };
+
+    mrGrp.add(mrBack, mrFace);
+    this.landingGroup.add(mrGrp);
+    this.disposables.push(mrBackGeo, mrBackMat, mrCanvas.texture, mrFaceGeo, mrFaceMat);
+
+    this.mrLandingTarget = {
+      id: 'landing-mr-toggle',
+      mesh: mrFace,
+      group: mrGrp,
+      sceneScope: 'landing',
+      onActivate: () => this.setMixedReality(!this.mixedReality),
+      redraw: mrCanvas.redraw,
+      baseZ: -1.46,
+      hovered: false,
+      lastDwellBucket: -1,
+    };
+    this.spatialTargets.push(this.mrLandingTarget);
+
+    // Calibration ring beneath the dual preview hands on landing
+    const previewRingGeo = new THREE.TorusGeometry(0.24, 0.004, 12, 64);
     previewRingGeo.rotateX(Math.PI / 2);
     const previewRingMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       metalness: 0.8,
       roughness: 0.25,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.25,
+      emissiveIntensity: 0.22,
     });
     const previewRing = new THREE.Mesh(previewRingGeo, previewRingMat);
     previewRing.position.set(0, 0.88, -0.78);
@@ -528,11 +607,11 @@ export class VRSceneManager {
   private buildWorkspaceScene(maxAniso: number): void {
     // 1. Floating 3D Spatial Typing Terminal
     const termGroup = new THREE.Group();
-    termGroup.position.set(0, 1.62, -1.16);
+    termGroup.position.set(0, 1.63, -1.16);
     termGroup.rotation.x = 0.08;
 
-    const termW = 1.24;
-    const termH = 0.55;
+    const termW = 1.28;
+    const termH = 0.58;
 
     const frameGeo = new THREE.BoxGeometry(termW + 0.04, termH + 0.04, 0.028);
     const frameMat = new THREE.MeshStandardMaterial({
@@ -552,8 +631,7 @@ export class VRSceneManager {
     const screenMesh = new THREE.Mesh(screenGeo, screenMat);
     screenMesh.position.z = 0.002;
 
-    // Subtle machined support rail underneath monitor
-    const railGeo = new THREE.BoxGeometry(termW * 0.86, 0.014, 0.022);
+    const railGeo = new THREE.BoxGeometry(termW * 0.92, 0.014, 0.022);
     const railMat = new THREE.MeshStandardMaterial({
       color: 0x475569,
       metalness: 0.85,
@@ -574,58 +652,75 @@ export class VRSceneManager {
       this.consoleDisplay.texture,
     );
 
-    // 2. Five Interactive 3D Spatial Console Action Buttons (including prominent Return to Landing!)
+    // 2. Seven Interactive 3D Spatial Console Action Buttons (Landing, MR, Auto Demo, Edit, Phrase, Camera/View)
+    //    Both Auto Demo AND Mixed Reality are dedicated 3D controls available in EVERY version!
     const btnConfigs = [
       {
         id: 'btn-landing',
-        label: '← Landing Page',
+        label: '← Landing',
         accent: '#F59E0B',
         isPrimary: true,
-        x: -0.48,
+        x: -0.558,
         onActivate: () => this.setScene('landing'),
+      },
+      {
+        id: 'btn-mr',
+        label: 'MR: Off',
+        accent: '#10B981',
+        isPrimary: false,
+        x: -0.372,
+        onActivate: () => this.setMixedReality(!this.mixedReality),
+      },
+      {
+        id: 'btn-demo',
+        label: 'Auto Demo',
+        accent: '#38BDF8',
+        isPrimary: false,
+        x: -0.186,
+        onActivate: () => this.toggleDemoTyping(),
       },
       {
         id: 'btn-backspace',
         label: 'Backspace',
         accent: '#94A3B8',
         isPrimary: false,
-        x: -0.24,
+        x: 0.0,
         onActivate: () => this.handleBackspace(),
       },
       {
         id: 'btn-clear',
-        label: 'Clear Text',
+        label: 'Clear',
         accent: '#94A3B8',
         isPrimary: false,
-        x: 0.0,
+        x: 0.186,
         onActivate: () => this.clearText(),
       },
       {
         id: 'btn-next',
         label: 'Next Phrase',
-        accent: '#10B981',
+        accent: '#38BDF8',
         isPrimary: false,
-        x: 0.24,
+        x: 0.372,
         onActivate: () => this.nextPhrase(),
       },
       {
-        id: 'btn-mode-action',
-        label: 'Auto Demo',
-        accent: '#38BDF8',
+        id: 'btn-camera-action',
+        label: 'Start Cam',
+        accent: '#A78BFA',
         isPrimary: false,
-        x: 0.48,
+        x: 0.558,
         onActivate: () => {
-          if (this.currentScene === 'ai') {
+          if (this.currentScene === 'ai' || this.currentScene === 'tfjs') {
             this.toggleCamera();
           } else {
-            this.toggleDemoTyping();
+            this.setCameraPreset('ergonomic');
           }
         },
       },
     ];
 
-    const btnW = 0.215;
-    const btnH = 0.068;
+    const btnW = 0.172;
+    const btnH = 0.064;
     const btnBackGeo = new THREE.BoxGeometry(btnW + 0.01, btnH + 0.01, 0.018);
     const btnBackMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
@@ -668,14 +763,13 @@ export class VRSceneManager {
         lastDwellBucket: -1,
       };
       this.spatialTargets.push(target);
-      if (cfg.id === 'btn-mode-action') {
-        this.action5Target = target;
-      }
+      if (cfg.id === 'btn-demo') this.demoWorkspaceTarget = target;
+      if (cfg.id === 'btn-camera-action') this.cameraWorkspaceTarget = target;
+      if (cfg.id === 'btn-mr') this.mrWorkspaceTarget = target;
     });
   }
 
   private buildGazeReticle(): void {
-    // Center subtle dot
     const dotGeo = new THREE.CircleGeometry(0.0032, 16);
     const dotMat = new THREE.MeshBasicMaterial({
       color: 0xf8fafc,
@@ -686,7 +780,6 @@ export class VRSceneManager {
     const dot = new THREE.Mesh(dotGeo, dotMat);
     dot.renderOrder = 30;
 
-    // Outer progress ring
     const ringGeo = new THREE.RingGeometry(0.0075, 0.011, 32);
     this.gazeFillMat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
@@ -796,7 +889,7 @@ export class VRSceneManager {
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const activeTargets = this.getActiveSpatialMeshes();
 
-    // 1. Check 3D spatial targets (Landing cards or Workspace console buttons)
+    // 1. Check 3D spatial targets
     const uiHits = this.raycaster.intersectObjects(activeTargets, false);
     if (uiHits.length > 0) {
       const targetId = uiHits[0].object.userData.targetId as string;
@@ -808,12 +901,14 @@ export class VRSceneManager {
       }
     }
 
-    // 2. Check the 12 phalanx finger buttons directly!
-    const keyHits = this.raycaster.intersectObjects(this.rightHand.hitProxies, false);
+    // 2. Check all 24 phalanx buttons across both Left & Right hands!
+    const keyHits = this.raycaster.intersectObjects(this.allKeyHitProxies, false);
     if (keyHits.length > 0) {
-      const btnIdx = keyHits[0].object.userData.buttonIndex as number;
-      if (typeof btnIdx === 'number') {
-        this.pressButtonSimulated(btnIdx);
+      const hitData = keyHits[0].object.userData;
+      const hand = hitData.hand as HandSide;
+      const btnIdx = hitData.buttonIndex as number;
+      if ((hand === 'right' || hand === 'left') && typeof btnIdx === 'number') {
+        this.pressButtonSimulated(hand, btnIdx);
       }
     }
   };
@@ -823,6 +918,8 @@ export class VRSceneManager {
     if (this.currentScene === 'landing') {
       if (e.key === '1') this.setScene('native');
       if (e.key === '2') this.setScene('ai');
+      if (e.key === '3') this.setScene('tfjs');
+      if (e.key === 'm' || e.key === 'M') this.setMixedReality(!this.mixedReality);
       return;
     }
 
@@ -837,13 +934,43 @@ export class VRSceneManager {
     }
     if (e.key === ' ') {
       e.preventDefault();
-      this.pressButtonSimulated(11); // Space button at Little Proximal
+      this.pressButtonSimulated('right', 11); // Space
       return;
     }
+
     const upper = e.key.toUpperCase();
-    const idx = FINGER_BUTTONS.findIndex((b) => b.id === upper);
-    if (idx >= 0) {
-      this.pressButtonSimulated(idx);
+
+    // Check Right Hand A-K
+    const rightIdx = RIGHT_HAND_BUTTONS.findIndex((b) => b.char === upper);
+    if (rightIdx >= 0) {
+      this.pressButtonSimulated('right', rightIdx);
+      return;
+    }
+
+    // Check Left Hand Index/Middle/Ring base (L-T)
+    const leftBaseIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.char === upper);
+    if (leftBaseIdx >= 0) {
+      // Ring finger keys are indices 6, 7, 8 (R, S, T)
+      if (leftBaseIdx >= 6 && leftBaseIdx <= 8 && this.leftLayer !== 'rst') {
+        this.setLeftLayer('rst');
+      }
+      this.pressButtonSimulated('left', leftBaseIdx);
+      return;
+    }
+
+    // Check Left Hand Ring UVW layer (U, V, W)
+    const uvwIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.uvwChar === upper);
+    if (uvwIdx >= 0) {
+      if (this.leftLayer !== 'uvw') this.setLeftLayer('uvw');
+      this.pressButtonSimulated('left', uvwIdx);
+      return;
+    }
+
+    // Check Left Hand Ring XYZ layer (X, Y, Z)
+    const xyzIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.xyzChar === upper);
+    if (xyzIdx >= 0) {
+      if (this.leftLayer !== 'xyz') this.setLeftLayer('xyz');
+      this.pressButtonSimulated('left', xyzIdx);
     }
   };
 
@@ -865,10 +992,11 @@ export class VRSceneManager {
     }
 
     if (this.currentScene !== 'landing') {
-      const keyHits = this.raycaster.intersectObjects(this.rightHand.hitProxies, false);
+      const keyHits = this.raycaster.intersectObjects(this.allKeyHitProxies, false);
       if (keyHits.length > 0) {
+        const hand = keyHits[0].object.userData.hand as HandSide;
         const idx = keyHits[0].object.userData.buttonIndex as number;
-        this.pressButtonSimulated(idx);
+        this.pressButtonSimulated(hand, idx);
       }
     }
   }
@@ -884,11 +1012,56 @@ export class VRSceneManager {
 
   private applyHandAnchorForScene(sceneMode: AppScene): void {
     if (sceneMode === 'landing') {
-      this.rightHand.simAnchorPosition.set(0.0, 0.94, -0.78);
-      this.rightHand.simAnchorEuler.set(-0.2, -0.1, 0.04);
+      this.leftHand.simAnchorPosition.set(-0.135, 0.94, -0.78);
+      this.leftHand.simAnchorEuler.set(-0.2, 0.14, -0.04);
+      this.rightHand.simAnchorPosition.set(0.135, 0.94, -0.78);
+      this.rightHand.simAnchorEuler.set(-0.2, -0.14, 0.04);
     } else {
-      this.rightHand.simAnchorPosition.set(0.04, 1.11, -0.44);
-      this.rightHand.simAnchorEuler.set(-0.22, -0.16, 0.06);
+      this.leftHand.simAnchorPosition.set(-0.145, 1.11, -0.45);
+      this.leftHand.simAnchorEuler.set(-0.22, 0.2, -0.06);
+      this.rightHand.simAnchorPosition.set(0.145, 1.11, -0.45);
+      this.rightHand.simAnchorEuler.set(-0.22, -0.2, 0.06);
+    }
+  }
+
+  private refreshSpatialButtonLabels(): void {
+    if (this.demoWorkspaceTarget) {
+      this.demoWorkspaceTarget.redraw(
+        this.demoWorkspaceTarget.hovered,
+        0,
+        this.demoRunning ? 'Stop Demo' : 'Auto Demo',
+        this.demoRunning,
+      );
+    }
+    if (this.cameraWorkspaceTarget) {
+      const isCamScene = this.currentScene === 'ai' || this.currentScene === 'tfjs';
+      const label = isCamScene
+        ? this.mediapipe.isRunning
+          ? 'Stop Cam'
+          : 'Start Cam'
+        : 'Reset View';
+      this.cameraWorkspaceTarget.redraw(
+        this.cameraWorkspaceTarget.hovered,
+        0,
+        label,
+        isCamScene && this.mediapipe.isRunning,
+      );
+    }
+    if (this.mrWorkspaceTarget) {
+      this.mrWorkspaceTarget.redraw(
+        this.mrWorkspaceTarget.hovered,
+        0,
+        this.mixedReality ? 'MR: On' : 'MR: Off',
+        this.mixedReality,
+      );
+    }
+    if (this.mrLandingTarget) {
+      this.mrLandingTarget.redraw(
+        this.mrLandingTarget.hovered,
+        0,
+        this.mixedReality ? 'Mixed Reality: On' : 'Mixed Reality: Off',
+        this.mixedReality,
+      );
     }
   }
 
@@ -905,36 +1078,28 @@ export class VRSceneManager {
     this.workspaceGroup.visible = next !== 'landing';
     this.applyHandAnchorForScene(next);
 
-    // Update 5th spatial console button label dynamically
-    if (this.action5Target) {
-      const label =
-        next === 'ai'
-          ? this.mediapipe.isRunning
-            ? 'Stop Camera'
-            : 'Start Camera'
-          : 'Auto Demo';
-      this.action5Target.redraw(false, 0, label);
-    }
-
-    // Stop camera if leaving AI (unless AI landing pointer is explicitly enabled)
     if (next === 'native') {
-      if (this.mediapipe.isRunning) this.mediapipe.stop();
+      if (this.mediapipe.isRunning && !this.mixedReality) {
+        this.mediapipe.stop();
+      }
       this.trackingState = this.inXR ? 'webxr-controller' : 'simulator';
     } else if (next === 'ai') {
-      this.trackingState = this.mediapipe.isRunning ? 'mediapipe-live' : 'mediapipe-fallback';
-      // Auto-start MediaPipe camera when entering Version 2 (AI)
-      if (!this.mediapipe.isRunning && !this.mediapipe.isLoading) {
-        this.startCamera();
-      }
+      // Version 2: MediaPipe AI (auto failover to TF.js)
+      this.mediapipe.enginePreference = 'auto';
+      this.trackingState = 'mediapipe-loading';
+      this.startCamera('user');
+    } else if (next === 'tfjs') {
+      // Version 3: TensorFlow.js HandPose — Rear Camera default, auto-fallback to Front Camera!
+      this.mediapipe.enginePreference = 'tfjs';
+      this.trackingState = 'mediapipe-loading';
+      this.startCamera('environment');
     } else {
-      // Returned to landing
-      if (!this.aiLandingPointer && this.mediapipe.isRunning) {
+      if (!this.aiLandingPointer && !this.mixedReality && this.mediapipe.isRunning) {
         this.mediapipe.stop();
       }
       this.trackingState = 'simulator';
     }
 
-    // Smooth camera choreography outside XR
     if (!this.inXR) {
       if (next === 'landing') {
         this.camGoalPos.set(...LANDING_CAMERA.pos);
@@ -947,6 +1112,49 @@ export class VRSceneManager {
       this.camTransitionActive = true;
     }
 
+    this.refreshSpatialButtonLabels();
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  public setLeftLayer(mode: LeftLayerMode): void {
+    this.leftLayer = mode;
+    this.leftHand.setLeftLayerMode(mode);
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  /**
+   * Toggles Mixed Reality (Passthrough) mode seamlessly across Quest 3 WebXR (immersive-ar)
+   * and Desktop/Mobile browsers (transparent WebGL canvas over live camera passthrough).
+   */
+  public async setMixedReality(enabled: boolean): Promise<void> {
+    if (this.mixedReality === enabled) return;
+    this.mixedReality = enabled;
+
+    if (enabled) {
+      this.scene.background = null;
+      this.scene.fog = null;
+      this.renderer.setClearAlpha(0);
+      this.labEnvGroup.visible = false;
+
+      // On Quest 3 if currently in VR session and AR is supported, switch seamlessly to immersive-ar!
+      if (this.inXR && this.currentXRMode === 'immersive-vr' && this.arSupported) {
+        await this.switchXRSessionMode('immersive-ar');
+      }
+    } else {
+      this.scene.background = this.vrBgColor;
+      this.scene.fog = this.vrFog;
+      this.renderer.setClearColor(0x0b0f17, 1);
+      this.renderer.setClearAlpha(1);
+      this.labEnvGroup.visible = true;
+
+      if (this.inXR && this.currentXRMode === 'immersive-ar' && this.xrSupported) {
+        await this.switchXRSessionMode('immersive-vr');
+      }
+    }
+
+    this.refreshSpatialButtonLabels();
     this.consoleDirty = true;
     this.emitSnapshot(true);
   }
@@ -989,9 +1197,7 @@ export class VRSceneManager {
     if (this.disposed) return;
 
     this.trackingState = ok ? 'mediapipe-live' : 'mediapipe-fallback';
-    if (this.action5Target && this.currentScene === 'ai') {
-      this.action5Target.redraw(false, 0, ok ? 'Stop Camera' : 'Start Camera');
-    }
+    this.refreshSpatialButtonLabels();
     this.consoleDirty = true;
     this.emitSnapshot(true);
   }
@@ -999,10 +1205,11 @@ export class VRSceneManager {
   public stopCamera(): void {
     this.mediapipe.stop();
     this.aiCursorMesh.visible = false;
-    this.trackingState = this.currentScene === 'ai' ? 'mediapipe-fallback' : 'simulator';
-    if (this.action5Target && this.currentScene === 'ai') {
-      this.action5Target.redraw(false, 0, 'Start Camera');
-    }
+    this.trackingState =
+      this.currentScene === 'ai' || this.currentScene === 'tfjs'
+        ? 'mediapipe-fallback'
+        : 'simulator';
+    this.refreshSpatialButtonLabels();
     this.consoleDirty = true;
     this.emitSnapshot(true);
   }
@@ -1030,6 +1237,22 @@ export class VRSceneManager {
     this.emitSnapshot(true);
   }
 
+  public setAIEnginePreference(pref: AIEnginePreference, restartIfActive = true): void {
+    this.mediapipe.enginePreference = pref;
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+    if (restartIfActive && (this.mediapipe.isRunning || this.mediapipe.isLoading)) {
+      this.startCamera();
+    }
+  }
+
+  public cycleAIEngine(): void {
+    const order: AIEnginePreference[] = ['auto', 'tfjs', 'mediapipe'];
+    const idx = order.indexOf(this.mediapipe.enginePreference);
+    const next = order[(idx + 1) % order.length];
+    this.setAIEnginePreference(next, true);
+  }
+
   public async toggleAILandingPointer(): Promise<void> {
     this.aiLandingPointer = !this.aiLandingPointer;
     if (this.aiLandingPointer) {
@@ -1045,16 +1268,52 @@ export class VRSceneManager {
     this.emitSnapshot(true);
   }
 
-  public pressButtonSimulated(buttonIndex: number): void {
-    const spec = FINGER_BUTTONS[buttonIndex];
+  public pressButtonSimulated(hand: HandSide, buttonIndex: number): void {
+    const list = hand === 'right' ? RIGHT_HAND_BUTTONS : LEFT_HAND_BUTTONS;
+    const spec = list[buttonIndex];
     if (!spec) return;
-    this.rightHand.triggerSimulatedTap(buttonIndex);
-    this.commitKeystroke(spec);
+
+    if (hand === 'right') {
+      this.rightHand.triggerSimulatedTap(buttonIndex);
+    } else {
+      this.leftHand.triggerSimulatedTap(buttonIndex);
+    }
+    this.handleButtonActivation(spec);
   }
 
-  private commitKeystroke(spec: FingerButtonSpec): void {
+  private handleButtonActivation(spec: FingerButtonSpec): void {
+    // Handle Left Little Finger Layer Toggles (RST, UVW, XYZ) -> remaps Left Ring finger!
+    if (spec.action === 'toggle-rst') {
+      this.setLeftLayer('rst');
+      this.sound.playSelect();
+      this.lastPressedId = 'RST';
+      this.consoleDirty = true;
+      this.emitSnapshot(true);
+      return;
+    }
+
+    if (spec.action === 'toggle-uvw') {
+      this.setLeftLayer('uvw');
+      this.sound.playSelect();
+      this.lastPressedId = 'UVW';
+      this.consoleDirty = true;
+      this.emitSnapshot(true);
+      return;
+    }
+
+    if (spec.action === 'toggle-xyz') {
+      this.setLeftLayer('xyz');
+      this.sound.playSelect();
+      this.lastPressedId = 'XYZ';
+      this.consoleDirty = true;
+      this.emitSnapshot(true);
+      return;
+    }
+
+    // Standard character output (resolving Left Hand UVW/XYZ overrides dynamically)
+    const resolved = resolveButtonOutput(spec, this.leftLayer);
     this.sound.playKeyPress(spec.fingerIndex, spec.segmentIndex);
-    this.lastPressedId = spec.label;
+    this.lastPressedId = resolved.label;
 
     if (this.currentScene === 'landing') {
       this.emitSnapshot(true);
@@ -1069,13 +1328,12 @@ export class VRSceneManager {
     const target = PRACTICE_PHRASES[this.phraseIndex];
     const expectedChar = target[this.typedText.length];
     this.totalKeystrokes++;
-    if (expectedChar === spec.char) {
+    if (expectedChar === resolved.char) {
       this.correctKeystrokes++;
     }
 
-    this.typedText += spec.char;
+    this.typedText += resolved.char;
 
-    // Check if practice phrase completed cleanly
     if (this.typedText === target) {
       this.sound.playPhraseComplete();
     }
@@ -1118,51 +1376,116 @@ export class VRSceneManager {
     if (this.demoRunning) {
       this.demoRunning = false;
       this.demoQueue = [];
+      this.refreshSpatialButtonLabels();
       this.emitSnapshot(true);
       return;
     }
+
     this.clearText();
+    this.setLeftLayer('rst');
+
+    // Build full dual-hand tap sequence including actual Little finger RST / UVW / XYZ toggle presses!
     const target = PRACTICE_PHRASES[this.phraseIndex];
-    this.demoQueue = target.split('');
+    const steps: Array<{ hand: HandSide; buttonIndex: number }> = [];
+    let simLayer: LeftLayerMode = 'rst';
+
+    for (const ch of target) {
+      const rIdx = RIGHT_HAND_BUTTONS.findIndex((b) => b.char === ch);
+      if (rIdx >= 0) {
+        steps.push({ hand: 'right', buttonIndex: rIdx });
+        continue;
+      }
+
+      const lUvwIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.uvwChar === ch);
+      if (lUvwIdx >= 0) {
+        if (simLayer !== 'uvw') {
+          steps.push({ hand: 'left', buttonIndex: 10 }); // Tap Little Intermediate (UVW toggle)
+          simLayer = 'uvw';
+        }
+        steps.push({ hand: 'left', buttonIndex: lUvwIdx });
+        continue;
+      }
+
+      const lXyzIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.xyzChar === ch);
+      if (lXyzIdx >= 0) {
+        if (simLayer !== 'xyz') {
+          steps.push({ hand: 'left', buttonIndex: 11 }); // Tap Little Proximal (XYZ toggle)
+          simLayer = 'xyz';
+        }
+        steps.push({ hand: 'left', buttonIndex: lXyzIdx });
+        continue;
+      }
+
+      const lBaseIdx = LEFT_HAND_BUTTONS.findIndex((b) => b.char === ch);
+      if (lBaseIdx >= 0) {
+        // Ring finger R/S/T are indices 6, 7, 8 — switch back via Little Distal (RST toggle, index 9)
+        if (lBaseIdx >= 6 && lBaseIdx <= 8 && simLayer !== 'rst') {
+          steps.push({ hand: 'left', buttonIndex: 9 });
+          simLayer = 'rst';
+        }
+        steps.push({ hand: 'left', buttonIndex: lBaseIdx });
+      }
+    }
+
+    this.demoQueue = steps;
     this.demoTimer = 0.15;
     this.demoRunning = true;
+    this.refreshSpatialButtonLabels();
     this.emitSnapshot(true);
   }
 
-  // ==================== WEBXR SESSION MANAGEMENT ====================
+  // ==================== WEBXR VR & MIXED REALITY SESSION MANAGEMENT ====================
 
   private async checkXRSupport(): Promise<void> {
     try {
       if ('xr' in navigator && navigator.xr) {
-        this.xrSupported = await navigator.xr.isSessionSupported('immersive-vr');
+        const [vrOk, arOk] = await Promise.all([
+          navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
+          navigator.xr.isSessionSupported('immersive-ar').catch(() => false),
+        ]);
+        this.xrSupported = vrOk;
+        this.arSupported = arOk;
       }
     } catch {
       this.xrSupported = false;
+      this.arSupported = false;
     }
     this.emitSnapshot(true);
   }
 
-  public async toggleVRSession(): Promise<void> {
+  private async switchXRSessionMode(targetMode: 'immersive-vr' | 'immersive-ar'): Promise<void> {
     if (this.currentXRSession) {
       await this.currentXRSession.end();
-      return;
     }
+    await this.startXRSession(targetMode);
+  }
+
+  private async startXRSession(mode: 'immersive-vr' | 'immersive-ar'): Promise<void> {
     if (!('xr' in navigator) || !navigator.xr) return;
 
     try {
-      const session = await navigator.xr.requestSession('immersive-vr', {
+      const session = await navigator.xr.requestSession(mode, {
         optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'],
       });
       this.currentXRSession = session;
+      this.currentXRMode = mode;
       this.inXR = true;
       this.controls.enabled = false;
 
-      // Cancel desktop loop and hand over to WebXR setAnimationLoop
+      if (mode === 'immersive-ar') {
+        this.mixedReality = true;
+        this.scene.background = null;
+        this.scene.fog = null;
+        this.renderer.setClearAlpha(0);
+        this.labEnvGroup.visible = false;
+      }
+
       window.cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.frameId);
 
       session.addEventListener('end', () => {
         this.currentXRSession = null;
+        this.currentXRMode = null;
         this.inXR = false;
         this.controls.enabled = true;
         this.renderer.setAnimationLoop(null);
@@ -1177,11 +1500,26 @@ export class VRSceneManager {
       this.renderer.setAnimationLoop((time, frame) => {
         this.renderFrame(time, frame);
       });
+      this.refreshSpatialButtonLabels();
       this.emitSnapshot(true);
     } catch {
       this.inXR = false;
       this.emitSnapshot(true);
     }
+  }
+
+  public async toggleVRSession(): Promise<void> {
+    if (this.currentXRSession) {
+      await this.currentXRSession.end();
+      return;
+    }
+    const preferredMode: 'immersive-vr' | 'immersive-ar' =
+      this.mixedReality && this.arSupported
+        ? 'immersive-ar'
+        : this.xrSupported
+          ? 'immersive-vr'
+          : 'immersive-ar';
+    await this.startXRSession(preferredMode);
   }
 
   // ==================== RENDER & INTERACTION LOOP ====================
@@ -1228,7 +1566,7 @@ export class VRSceneManager {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const elapsed = this.clock.getElapsedTime();
 
-    // 1. Camera smooth transitions (desktop/mobile)
+    // 1. Camera smooth transitions
     if (!this.inXR) {
       if (this.camTransitionActive) {
         const lambda = 6.5;
@@ -1248,31 +1586,28 @@ export class VRSceneManager {
       this.controls.update();
     }
 
-    // 2. Auto-Demo typing runner
+    // 2. Dual-Hand Auto-Demo typing runner
     if (this.demoRunning && this.demoQueue.length > 0 && this.currentScene !== 'landing') {
       this.demoTimer -= dt;
       if (this.demoTimer <= 0) {
-        const nextChar = this.demoQueue.shift()!;
-        const idx = FINGER_BUTTONS.findIndex((b) => b.char === nextChar);
-        if (idx >= 0) {
-          this.pressButtonSimulated(idx);
-        }
-        this.demoTimer = 0.56;
+        const step = this.demoQueue.shift()!;
+        this.pressButtonSimulated(step.hand, step.buttonIndex);
+        this.demoTimer = 0.52;
         if (this.demoQueue.length === 0) {
           this.demoRunning = false;
+          this.refreshSpatialButtonLabels();
           this.emitSnapshot(true);
         }
       }
     }
 
-    // 3. Hand Tracking Update (Native WebXR vs MediaPipe AI vs Procedural Simulator)
-    const activeTappingPoints: THREE.Vector3[] = [];
+    // 3. Dual-Hand Tracking Update (Native WebXR vs MediaPipe AI vs Procedural Simulator)
     let rightHandLive = false;
     let leftHandLive = false;
     let aiPointerNdc: THREE.Vector2 | null = null;
     let aiPinchTrigger = false;
 
-    // A) Native WebXR Hand Tracking (Quest 3 / WebXR Hand Input API)
+    // A) Native WebXR Hand Tracking
     if (this.inXR && xrFrame && (this.currentScene === 'native' || this.currentScene === 'landing')) {
       const xrResult = this.readWebXRHands(xrFrame);
       rightHandLive = xrResult.hasRight;
@@ -1280,73 +1615,99 @@ export class VRSceneManager {
 
       if (rightHandLive) {
         this.rightHand.updateFromJointPositions(this.xrRightJointBuf, dt);
-        activeTappingPoints.push(this.rightHand.thumbTipWorld);
-        this.trackingState = 'webxr-hand';
       }
       if (leftHandLive) {
-        this.leftHand.updateFromJointPositions(this.xrLeftJointBuf);
-        activeTappingPoints.push(this.leftHand.indexTipWorld);
-      } else {
-        this.leftHand.hide();
+        this.leftHand.updateFromJointPositions(this.xrLeftJointBuf, dt);
+      }
+      if (rightHandLive || leftHandLive) {
+        this.trackingState = 'webxr-hand';
       }
 
-      // Allow Native Hand Tracking poke & pinch selection on Landing cards & 3D console buttons!
       this.processNativeXRHandUISelection(xrResult, nowMs);
     }
 
-    // B) MediaPipe AI Vision Hand Tracking (Version 2 AI OR Landing AI Pointer)
-    if (!rightHandLive && this.mediapipe.isRunning) {
+    // B) AI Vision Hand Tracking (Version 2 MediaPipe & Version 3 TensorFlow.js HandPose)
+    if (!rightHandLive && !leftHandLive && this.mediapipe.isRunning) {
       const activeCam = this.inXR ? this.renderer.xr.getCamera() : this.camera;
       const mp = this.mediapipe.update(activeCam, dt);
       if (mp) {
         aiPointerNdc = mp.aiPointerNdc;
         aiPinchTrigger = mp.aiPinchJustTriggered;
 
-        if (this.currentScene === 'ai') {
+        const isAiWorkspace = this.currentScene === 'ai' || this.currentScene === 'tfjs';
+        if (isAiWorkspace && !this.demoRunning) {
           if (mp.hasRightHand) {
             rightHandLive = true;
             this.rightHand.updateFromJointPositions(mp.rightJointsWorld, dt);
-            activeTappingPoints.push(this.rightHand.thumbTipWorld);
-            this.trackingState = 'mediapipe-live';
           }
           if (mp.hasLeftHand) {
             leftHandLive = true;
-            this.leftHand.updateFromJointPositions(mp.leftJointsWorld);
-            activeTappingPoints.push(this.leftHand.indexTipWorld);
-          } else {
-            this.leftHand.hide();
+            this.leftHand.updateFromJointPositions(mp.leftJointsWorld, dt);
+          }
+          if (rightHandLive || leftHandLive) {
+            this.trackingState = 'mediapipe-live';
           }
         }
       }
     }
 
-    // C) Procedural 3D Hand Simulator fallback (when live hand isn't currently visible)
-    if (!rightHandLive) {
+    // C) Procedural Dual-Hand Simulator fallback (also drives visible Auto Demo in EVERY version!)
+    if (!rightHandLive || this.demoRunning) {
       this.rightHand.updateSimulatedPose(elapsed, dt);
-      this.leftHand.hide();
+    }
+    if (!leftHandLive || this.demoRunning) {
+      this.leftHand.updateSimulatedPose(elapsed, dt);
+    }
+
+    if (!rightHandLive && !leftHandLive) {
       if (this.currentScene === 'native') {
         this.trackingState = this.inXR ? 'webxr-controller' : 'simulator';
-      } else if (this.currentScene === 'ai' && !this.mediapipe.isRunning && !this.mediapipe.isLoading) {
+      } else if (
+        this.currentScene === 'ai' &&
+        !this.mediapipe.isRunning &&
+        !this.mediapipe.isLoading
+      ) {
         this.trackingState = 'mediapipe-fallback';
       }
     }
 
-    // 4. Evaluate physical fingertip-to-phalanx taps when live hand is active in Workspace
-    if (rightHandLive && this.currentScene !== 'landing' && activeTappingPoints.length > 0) {
-      const prox = this.rightHand.evaluateTaps(
-        activeTappingPoints,
-        this.tapThresholdMm / 1000,
-        nowMs,
-        (spec) => {
-          this.commitKeystroke(spec);
-        },
-      );
-      if (
-        prox.closestId !== this.closestButtonId ||
-        prox.closestDistanceMm !== this.closestDistanceMm
-      ) {
-        this.closestButtonId = prox.closestId;
-        this.closestDistanceMm = prox.closestDistanceMm;
+    // 4. Evaluate physical fingertip-to-phalanx taps for BOTH Right & Left hands!
+    if ((rightHandLive || leftHandLive) && this.currentScene !== 'landing') {
+      const threshM = this.tapThresholdMm / 1000;
+      let bestId: string | null = null;
+      let bestDist: number | null = null;
+
+      if (rightHandLive) {
+        const rightTappers: THREE.Vector3[] = [this.rightHand.thumbTipWorld];
+        if (leftHandLive) rightTappers.push(this.leftHand.indexTipWorld);
+        const proxR = this.rightHand.evaluateTaps(rightTappers, threshM, nowMs, (spec) => {
+          this.handleButtonActivation(spec);
+        });
+        if (proxR.closestId && proxR.closestDistanceMm !== null) {
+          bestId = proxR.closestId;
+          bestDist = proxR.closestDistanceMm;
+        }
+      }
+
+      if (leftHandLive) {
+        const leftTappers: THREE.Vector3[] = [this.leftHand.thumbTipWorld];
+        if (rightHandLive) leftTappers.push(this.rightHand.indexTipWorld);
+        const proxL = this.leftHand.evaluateTaps(leftTappers, threshM, nowMs, (spec) => {
+          this.handleButtonActivation(spec);
+        });
+        if (
+          proxL.closestId &&
+          proxL.closestDistanceMm !== null &&
+          (bestDist === null || proxL.closestDistanceMm < bestDist)
+        ) {
+          bestId = proxL.closestId;
+          bestDist = proxL.closestDistanceMm;
+        }
+      }
+
+      if (bestId !== this.closestButtonId || bestDist !== this.closestDistanceMm) {
+        this.closestButtonId = bestId;
+        this.closestDistanceMm = bestDist;
         this.consoleDirty = true;
       }
     } else if (this.closestButtonId !== null) {
@@ -1355,10 +1716,10 @@ export class VRSceneManager {
       this.consoleDirty = true;
     }
 
-    // 5. Evaluate 3D Spatial UI Interactions (Gaze Dwell, Controllers, AI Pointer, Mouse Hover)
+    // 5. Evaluate 3D Spatial UI Interactions (Gaze, Controllers, AI Pointer, Mouse)
     this.updateSpatialUIInteractions(dt, aiPointerNdc, aiPinchTrigger);
 
-    // 6. Redraw 3D Typing Terminal texture if dirty (throttled to ~20Hz max)
+    // 6. Redraw 3D Typing Terminal texture if dirty
     if (
       this.currentScene !== 'landing' &&
       this.consoleDirty &&
@@ -1369,18 +1730,19 @@ export class VRSceneManager {
         this.trackingState,
         this.getTypingMetrics(),
         this.tapThresholdMm,
+        this.leftLayer,
+        this.mixedReality,
+        this.mediapipe.activeBackendLabel,
       );
       this.consoleDirty = false;
       this.lastConsoleRedrawTime = nowMs;
     }
 
-    // Periodic UI snapshot update (for live WPM & proximity readout)
     if (nowMs - this.lastSnapshotTime > 220) {
       this.emitSnapshot(false);
       this.lastSnapshotTime = nowMs;
     }
 
-    // 7. Render
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1442,11 +1804,11 @@ export class VRSceneManager {
       const thumbTip = joints[4];
       const wrist = joints[0];
 
-      // 1. Direct index-tip poke check against spatial buttons / landing cards
+      // 1. Direct index-tip poke check
       for (const t of targets) {
         t.mesh.getWorldPosition(_tempVec);
         const dist = indexTip.distanceTo(_tempVec);
-        const pokeRadius = t.sceneScope === 'landing' ? 0.24 : 0.085;
+        const pokeRadius = t.sceneScope === 'landing' && t.id !== 'landing-mr-toggle' ? 0.24 : 0.085;
         if (dist < pokeRadius) {
           this.xrPokeCooldownUntil = nowMs + 650;
           this.sound.playSelect();
@@ -1455,7 +1817,7 @@ export class VRSceneManager {
         }
       }
 
-      // 2. Thumb-Index pinch raycast from wrist -> index tip (works from a distance on Landing Page!)
+      // 2. Thumb-Index pinch raycast from wrist -> index tip
       const pinchDist = thumbTip.distanceTo(indexTip);
       const isPinching = pinchDist < 0.025;
       if (isPinching && !this.xrPinchLatch[slotIdx]) {
@@ -1497,7 +1859,7 @@ export class VRSceneManager {
         hoveredSet.add(hits[0].object.userData.targetId as string);
         this.renderer.domElement.style.cursor = 'pointer';
       } else {
-        const keyHits = this.raycaster.intersectObjects(this.rightHand.hitProxies, false);
+        const keyHits = this.raycaster.intersectObjects(this.allKeyHitProxies, false);
         this.renderer.domElement.style.cursor = keyHits.length > 0 ? 'pointer' : 'grab';
       }
     }
@@ -1528,8 +1890,11 @@ export class VRSceneManager {
       }
     }
 
-    // 3. AI Model Hand Pointer Selection (Landing Page & Workspace 3D buttons!)
-    if (aiPointerNdc && (this.currentScene === 'landing' || this.currentScene === 'ai')) {
+    // 3. AI Model Hand Pointer Selection
+    if (
+      aiPointerNdc &&
+      (this.currentScene === 'landing' || this.currentScene === 'ai' || this.currentScene === 'tfjs')
+    ) {
       const cam = this.inXR ? this.renderer.xr.getCamera() : this.camera;
       this.raycaster.setFromCamera(aiPointerNdc, cam);
       const hits = this.raycaster.intersectObjects(activeMeshes, false);
@@ -1559,7 +1924,7 @@ export class VRSceneManager {
       this.aiCursorMesh.visible = false;
     }
 
-    // 4. Gaze Dwell Selection (Always active in VR, and toggleable on desktop/mobile!)
+    // 4. Gaze Dwell Selection
     const gazeActive = this.inXR || this.gazeEnabled;
     this.gazeReticleGroup.visible = gazeActive;
     let gazeTarget: InteractiveSpatialTarget | null = null;
@@ -1621,13 +1986,29 @@ export class VRSceneManager {
       if (isHovered !== t.hovered || dwellBucket !== t.lastDwellBucket) {
         t.hovered = isHovered;
         t.lastDwellBucket = dwellBucket;
-        const overrideLabel =
-          t === this.action5Target && this.currentScene === 'ai'
+        let overrideLabel: string | undefined;
+        let activeHighlight = false;
+
+        if (t === this.demoWorkspaceTarget) {
+          overrideLabel = this.demoRunning ? 'Stop Demo' : 'Auto Demo';
+          activeHighlight = this.demoRunning;
+        } else if (t === this.cameraWorkspaceTarget) {
+          const isCamScene = this.currentScene === 'ai' || this.currentScene === 'tfjs';
+          overrideLabel = isCamScene
             ? this.mediapipe.isRunning
-              ? 'Stop Camera'
-              : 'Start Camera'
-            : undefined;
-        t.redraw(isHovered, targetProgress, overrideLabel);
+              ? 'Stop Cam'
+              : 'Start Cam'
+            : 'Reset View';
+          activeHighlight = isCamScene && this.mediapipe.isRunning;
+        } else if (t === this.mrWorkspaceTarget) {
+          overrideLabel = this.mixedReality ? 'MR: On' : 'MR: Off';
+          activeHighlight = this.mixedReality;
+        } else if (t === this.mrLandingTarget) {
+          overrideLabel = this.mixedReality ? 'Mixed Reality: On' : 'Mixed Reality: Off';
+          activeHighlight = this.mixedReality;
+        }
+
+        t.redraw(isHovered, targetProgress, overrideLabel, activeHighlight);
       }
 
       const goalZ = t.baseZ + (isHovered ? 0.032 : 0);
@@ -1668,6 +2049,9 @@ export class VRSceneManager {
       scene: this.currentScene,
       inXR: this.inXR,
       xrSupported: this.xrSupported,
+      arSupported: this.arSupported,
+      mixedReality: this.mixedReality,
+      leftLayer: this.leftLayer,
       trackingState: this.trackingState,
       gazeEnabled: this.gazeEnabled,
       audioEnabled: this.sound.enabled,
@@ -1675,6 +2059,8 @@ export class VRSceneManager {
       cameraActive: this.mediapipe.isRunning,
       cameraFacing: this.mediapipe.facingMode,
       mirrorAIHand: this.mediapipe.mirrorX,
+      aiEnginePreference: this.mediapipe.enginePreference,
+      aiBackendActive: this.mediapipe.activeBackendLabel,
       aiError: this.mediapipe.error,
       aiLandingPointer: this.aiLandingPointer,
       demoRunning: this.demoRunning,

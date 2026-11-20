@@ -31,6 +31,7 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        '@mediapipe/hands': path.resolve(__dirname, 'src/shims/mediapipe-hands.ts'),
       },
     },
     server: {
