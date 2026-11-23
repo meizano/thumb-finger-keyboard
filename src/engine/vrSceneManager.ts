@@ -5,6 +5,9 @@ import {
   AIEnginePreference,
   AppScene,
   CameraPreset,
+  DEFAULT_ELEVATION_SETTINGS,
+  DEFAULT_SIM_POSE_ANGLES,
+  ElevationSettings,
   FingerButtonSpec,
   HandSide,
   LEFT_HAND_BUTTONS,
@@ -13,6 +16,7 @@ import {
   resolveButtonOutput,
   RIGHT_HAND_BUTTONS,
   SceneSnapshot,
+  SimulatorPoseAngles,
   TrackingState,
   TypingMetrics,
   XR_JOINT_FOR_LANDMARK,
@@ -34,6 +38,7 @@ const _rayDir = new THREE.Vector3();
 const _tempMatrix = new THREE.Matrix4();
 const _tempVec = new THREE.Vector3();
 const _tempQuat = new THREE.Quaternion();
+const _camForward = new THREE.Vector3(0, 0, -1);
 const _ndcCenter = new THREE.Vector2(0, 0);
 
 interface InteractiveSpatialTarget {
@@ -57,10 +62,10 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  ergonomic: { pos: [0.0, 1.44, 0.14], target: [0.0, 1.31, -0.78] },
-  closeup: { pos: [0.0, 1.24, -0.04], target: [0.0, 1.2, -0.45] },
-  overview: { pos: [0.5, 1.64, 0.34], target: [0.0, 1.28, -0.72] },
-  console: { pos: [0.0, 1.54, -0.14], target: [0.0, 1.44, -1.16] },
+  ergonomic: { pos: [0.0, 1.52, 0.14], target: [0.0, 1.24, -0.68] },
+  closeup: { pos: [0.0, 1.46, -0.14], target: [0.0, 1.11, -0.46] },
+  overview: { pos: [0.54, 1.68, 0.3], target: [0.0, 1.24, -0.65] },
+  console: { pos: [0.0, 1.56, -0.16], target: [0.0, 1.48, -1.16] },
 };
 
 const LANDING_CAMERA = {
@@ -162,6 +167,10 @@ export class VRSceneManager {
   private tapThresholdMm = 19;
   private aiLandingPointer = false;
   private cameraPreset: CameraPreset = 'ergonomic';
+  private elevationSettings: ElevationSettings = { ...DEFAULT_ELEVATION_SETTINGS };
+  private simPoseAngles: SimulatorPoseAngles = { ...DEFAULT_SIM_POSE_ANGLES };
+  private lastRightKeysVisible = true;
+  private lastLeftKeysVisible = true;
 
   // Typing & Demo state
   private typedText = '';
@@ -901,14 +910,17 @@ export class VRSceneManager {
       }
     }
 
-    // 2. Check all 24 phalanx buttons across both Left & Right hands!
+    // 2. Check all 24 phalanx buttons across both Left & Right hands (only when visible / palm up!)
     const keyHits = this.raycaster.intersectObjects(this.allKeyHitProxies, false);
     if (keyHits.length > 0) {
       const hitData = keyHits[0].object.userData;
       const hand = hitData.hand as HandSide;
       const btnIdx = hitData.buttonIndex as number;
       if ((hand === 'right' || hand === 'left') && typeof btnIdx === 'number') {
-        this.pressButtonSimulated(hand, btnIdx);
+        const rig = hand === 'right' ? this.rightHand : this.leftHand;
+        if (rig.keysVisible) {
+          this.pressButtonSimulated(hand, btnIdx);
+        }
       }
     }
   };
@@ -996,7 +1008,10 @@ export class VRSceneManager {
       if (keyHits.length > 0) {
         const hand = keyHits[0].object.userData.hand as HandSide;
         const idx = keyHits[0].object.userData.buttonIndex as number;
-        this.pressButtonSimulated(hand, idx);
+        const rig = hand === 'right' ? this.rightHand : this.leftHand;
+        if (rig.keysVisible) {
+          this.pressButtonSimulated(hand, idx);
+        }
       }
     }
   }
@@ -1012,16 +1027,14 @@ export class VRSceneManager {
 
   private applyHandAnchorForScene(sceneMode: AppScene): void {
     if (sceneMode === 'landing') {
-      this.leftHand.simAnchorPosition.set(-0.135, 0.94, -0.78);
-      this.leftHand.simAnchorEuler.set(-0.2, 0.14, -0.04);
-      this.rightHand.simAnchorPosition.set(0.135, 0.94, -0.78);
-      this.rightHand.simAnchorEuler.set(-0.2, -0.14, 0.04);
+      this.leftHand.simAnchorPosition.set(-0.135, 0.96, -0.68);
+      this.rightHand.simAnchorPosition.set(0.135, 0.96, -0.68);
     } else {
-      this.leftHand.simAnchorPosition.set(-0.145, 1.11, -0.45);
-      this.leftHand.simAnchorEuler.set(-0.22, 0.2, -0.06);
-      this.rightHand.simAnchorPosition.set(0.145, 1.11, -0.45);
-      this.rightHand.simAnchorEuler.set(-0.22, -0.2, 0.06);
+      this.leftHand.simAnchorPosition.set(-0.145, 1.09, -0.34);
+      this.rightHand.simAnchorPosition.set(0.145, 1.09, -0.34);
     }
+    this.leftHand.setSimulatorPoseAngles(this.simPoseAngles);
+    this.rightHand.setSimulatorPoseAngles(this.simPoseAngles);
   }
 
   private refreshSpatialButtonLabels(): void {
@@ -1188,6 +1201,56 @@ export class VRSceneManager {
     this.emitSnapshot(true);
   }
 
+  public setElevationSettings(partial: Partial<ElevationSettings>): void {
+    const next: ElevationSettings = {
+      ...this.elevationSettings,
+      ...partial,
+    };
+    next.pitchMinDeg = THREE.MathUtils.clamp(Math.round(next.pitchMinDeg), -90, 0);
+    next.pitchMaxDeg = THREE.MathUtils.clamp(Math.round(next.pitchMaxDeg), 0, 90);
+    next.yawMinDeg = THREE.MathUtils.clamp(Math.round(next.yawMinDeg), -180, 0);
+    next.yawMaxDeg = THREE.MathUtils.clamp(Math.round(next.yawMaxDeg), 0, 180);
+    next.rollMinDeg = THREE.MathUtils.clamp(Math.round(next.rollMinDeg), -90, 0);
+    next.rollMaxDeg = THREE.MathUtils.clamp(Math.round(next.rollMaxDeg), 0, 90);
+    this.elevationSettings = next;
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  public resetElevationSettings(): void {
+    this.elevationSettings = { ...DEFAULT_ELEVATION_SETTINGS };
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  public setSimulatorPoseAngles(partial: Partial<SimulatorPoseAngles>): void {
+    this.simPoseAngles = {
+      pitchDeg: THREE.MathUtils.clamp(
+        Math.round(partial.pitchDeg ?? this.simPoseAngles.pitchDeg),
+        -90,
+        90,
+      ),
+      yawDeg: THREE.MathUtils.clamp(
+        Math.round(partial.yawDeg ?? this.simPoseAngles.yawDeg),
+        -180,
+        180,
+      ),
+      rollDeg: THREE.MathUtils.clamp(
+        Math.round(partial.rollDeg ?? this.simPoseAngles.rollDeg),
+        -180,
+        180,
+      ),
+    };
+    this.leftHand.setSimulatorPoseAngles(this.simPoseAngles);
+    this.rightHand.setSimulatorPoseAngles(this.simPoseAngles);
+    this.consoleDirty = true;
+    this.emitSnapshot(true);
+  }
+
+  public resetSimulatorPoseAngles(): void {
+    this.setSimulatorPoseAngles({ ...DEFAULT_SIM_POSE_ANGLES });
+  }
+
   public async startCamera(facing?: 'user' | 'environment'): Promise<void> {
     this.trackingState = 'mediapipe-loading';
     this.consoleDirty = true;
@@ -1269,15 +1332,15 @@ export class VRSceneManager {
   }
 
   public pressButtonSimulated(hand: HandSide, buttonIndex: number): void {
+    const rig = hand === 'right' ? this.rightHand : this.leftHand;
+    // Strictly block typing whenever this hand's palm is facing down or outside configured elevation bounds
+    if (!rig.keysVisible) return;
+
     const list = hand === 'right' ? RIGHT_HAND_BUTTONS : LEFT_HAND_BUTTONS;
     const spec = list[buttonIndex];
     if (!spec) return;
 
-    if (hand === 'right') {
-      this.rightHand.triggerSimulatedTap(buttonIndex);
-    } else {
-      this.leftHand.triggerSimulatedTap(buttonIndex);
-    }
+    rig.triggerSimulatedTap(buttonIndex);
     this.handleButtonActivation(spec);
   }
 
@@ -1383,6 +1446,16 @@ export class VRSceneManager {
 
     this.clearText();
     this.setLeftLayer('rst');
+
+    // Bring simulator hands palm-up inside the active elevation bounds so Auto Demo visibly types
+    if (!this.rightHand.keysVisible || !this.leftHand.keysVisible) {
+      const safePitch = THREE.MathUtils.clamp(
+        DEFAULT_SIM_POSE_ANGLES.pitchDeg,
+        this.elevationSettings.pitchMinDeg,
+        this.elevationSettings.pitchMaxDeg,
+      );
+      this.setSimulatorPoseAngles({ pitchDeg: safePitch, yawDeg: 0, rollDeg: 0 });
+    }
 
     // Build full dual-hand tap sequence including actual Little finger RST / UVW / XYZ toggle presses!
     const target = PRACTICE_PHRASES[this.phraseIndex];
@@ -1607,6 +1680,9 @@ export class VRSceneManager {
     let aiPointerNdc: THREE.Vector2 | null = null;
     let aiPinchTrigger = false;
 
+    const activeCam = this.inXR ? this.renderer.xr.getCamera() : this.camera;
+    activeCam.getWorldDirection(_camForward);
+
     // A) Native WebXR Hand Tracking
     if (this.inXR && xrFrame && (this.currentScene === 'native' || this.currentScene === 'landing')) {
       const xrResult = this.readWebXRHands(xrFrame);
@@ -1614,10 +1690,20 @@ export class VRSceneManager {
       leftHandLive = xrResult.hasLeft;
 
       if (rightHandLive) {
-        this.rightHand.updateFromJointPositions(this.xrRightJointBuf, dt);
+        this.rightHand.updateFromJointPositions(
+          this.xrRightJointBuf,
+          dt,
+          this.elevationSettings,
+          _camForward,
+        );
       }
       if (leftHandLive) {
-        this.leftHand.updateFromJointPositions(this.xrLeftJointBuf, dt);
+        this.leftHand.updateFromJointPositions(
+          this.xrLeftJointBuf,
+          dt,
+          this.elevationSettings,
+          _camForward,
+        );
       }
       if (rightHandLive || leftHandLive) {
         this.trackingState = 'webxr-hand';
@@ -1628,7 +1714,6 @@ export class VRSceneManager {
 
     // B) AI Vision Hand Tracking (Version 2 MediaPipe & Version 3 TensorFlow.js HandPose)
     if (!rightHandLive && !leftHandLive && this.mediapipe.isRunning) {
-      const activeCam = this.inXR ? this.renderer.xr.getCamera() : this.camera;
       const mp = this.mediapipe.update(activeCam, dt);
       if (mp) {
         aiPointerNdc = mp.aiPointerNdc;
@@ -1638,11 +1723,21 @@ export class VRSceneManager {
         if (isAiWorkspace && !this.demoRunning) {
           if (mp.hasRightHand) {
             rightHandLive = true;
-            this.rightHand.updateFromJointPositions(mp.rightJointsWorld, dt);
+            this.rightHand.updateFromJointPositions(
+              mp.rightJointsWorld,
+              dt,
+              this.elevationSettings,
+              _camForward,
+            );
           }
           if (mp.hasLeftHand) {
             leftHandLive = true;
-            this.leftHand.updateFromJointPositions(mp.leftJointsWorld, dt);
+            this.leftHand.updateFromJointPositions(
+              mp.leftJointsWorld,
+              dt,
+              this.elevationSettings,
+              _camForward,
+            );
           }
           if (rightHandLive || leftHandLive) {
             this.trackingState = 'mediapipe-live';
@@ -1653,10 +1748,21 @@ export class VRSceneManager {
 
     // C) Procedural Dual-Hand Simulator fallback (also drives visible Auto Demo in EVERY version!)
     if (!rightHandLive || this.demoRunning) {
-      this.rightHand.updateSimulatedPose(elapsed, dt);
+      this.rightHand.updateSimulatedPose(elapsed, dt, this.elevationSettings, _camForward);
     }
     if (!leftHandLive || this.demoRunning) {
-      this.leftHand.updateSimulatedPose(elapsed, dt);
+      this.leftHand.updateSimulatedPose(elapsed, dt, this.elevationSettings, _camForward);
+    }
+
+    // Sync 3D console + React HUD immediately whenever palm-up visibility transitions
+    if (
+      this.rightHand.keysVisible !== this.lastRightKeysVisible ||
+      this.leftHand.keysVisible !== this.lastLeftKeysVisible
+    ) {
+      this.lastRightKeysVisible = this.rightHand.keysVisible;
+      this.lastLeftKeysVisible = this.leftHand.keysVisible;
+      this.consoleDirty = true;
+      this.emitSnapshot(true);
     }
 
     if (!rightHandLive && !leftHandLive) {
@@ -1725,6 +1831,20 @@ export class VRSceneManager {
       this.consoleDirty &&
       nowMs - this.lastConsoleRedrawTime > 50
     ) {
+      let palmGateHint: string | null = null;
+      if (!this.rightHand.keysVisible && !this.leftHand.keysVisible) {
+        const palmDown =
+          this.elevationSettings.requirePalmUp &&
+          (!this.rightHand.orientationStatus.palmUp || !this.leftHand.orientationStatus.palmUp);
+        palmGateHint = palmDown
+          ? 'Keys Hidden — Turn Palms Face Up'
+          : 'Keys Hidden — Outside Elevation Limits';
+      } else if (!this.rightHand.keysVisible) {
+        palmGateHint = 'Right Keys Hidden — Check Palm / Angle';
+      } else if (!this.leftHand.keysVisible) {
+        palmGateHint = 'Left Keys Hidden — Check Palm / Angle';
+      }
+
       this.consoleDisplay.redraw(
         this.currentScene,
         this.trackingState,
@@ -1733,6 +1853,7 @@ export class VRSceneManager {
         this.leftLayer,
         this.mixedReality,
         this.mediapipe.activeBackendLabel,
+        palmGateHint,
       );
       this.consoleDirty = false;
       this.lastConsoleRedrawTime = nowMs;
@@ -1860,7 +1981,11 @@ export class VRSceneManager {
         this.renderer.domElement.style.cursor = 'pointer';
       } else {
         const keyHits = this.raycaster.intersectObjects(this.allKeyHitProxies, false);
-        this.renderer.domElement.style.cursor = keyHits.length > 0 ? 'pointer' : 'grab';
+        const hitVisibleKey =
+          keyHits.length > 0 &&
+          ((keyHits[0].object.userData.hand === 'right' && this.rightHand.keysVisible) ||
+            (keyHits[0].object.userData.hand === 'left' && this.leftHand.keysVisible));
+        this.renderer.domElement.style.cursor = hitVisibleKey ? 'pointer' : 'grab';
       }
     }
 
@@ -2065,6 +2190,10 @@ export class VRSceneManager {
       aiLandingPointer: this.aiLandingPointer,
       demoRunning: this.demoRunning,
       cameraPreset: this.cameraPreset,
+      elevationSettings: { ...this.elevationSettings },
+      simPoseAngles: { ...this.simPoseAngles },
+      rightOrientation: { ...this.rightHand.orientationStatus },
+      leftOrientation: { ...this.leftHand.orientationStatus },
       typing: this.getTypingMetrics(),
     });
   }

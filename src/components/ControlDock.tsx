@@ -14,6 +14,7 @@ import {
   Play,
   RotateCcw,
   SkipForward,
+  SlidersHorizontal,
   Square,
   SwitchCamera,
   Volume2,
@@ -49,6 +50,8 @@ interface ControlDockProps {
   onToggleMirror: () => void;
   onCycleAIEngine: () => void;
   onToggleAILandingPointer: () => void;
+  settingsOpen: boolean;
+  onOpenSettings: () => void;
 }
 
 const PRESET_ORDER: CameraPreset[] = ['ergonomic', 'closeup', 'overview', 'console'];
@@ -79,6 +82,8 @@ export function ControlDock({
   onToggleMirror,
   onCycleAIEngine,
   onToggleAILandingPointer,
+  settingsOpen,
+  onOpenSettings,
 }: ControlDockProps) {
   const [activeStripHand, setActiveStripHand] = useState<HandSide>('right');
   const isLanding = snapshot.scene === 'landing';
@@ -94,6 +99,9 @@ export function ControlDock({
           : 'Auto';
 
   const stripButtons = activeStripHand === 'right' ? RIGHT_HAND_BUTTONS : LEFT_HAND_BUTTONS;
+  const activeHandOrientation =
+    activeStripHand === 'right' ? snapshot.rightOrientation : snapshot.leftOrientation;
+  const stripKeysHidden = !activeHandOrientation.keysVisible;
 
   return (
     <div
@@ -185,6 +193,20 @@ export function ControlDock({
 
                 <button
                   type="button"
+                  onClick={onOpenSettings}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    settingsOpen
+                      ? 'border-amber-500/80 bg-amber-500/15 text-amber-300'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                  }`}
+                  title="Orientation & Elevation Settings"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Elevation</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={onToggleAudio}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:text-white transition-colors shrink-0"
                   aria-label={snapshot.audioEnabled ? 'Mute sound' : 'Unmute sound'}
@@ -265,19 +287,26 @@ export function ControlDock({
                       <button
                         key={`${btn.hand}-${btn.id}`}
                         type="button"
+                        disabled={stripKeysHidden}
                         onClick={() => onPressButton(activeStripHand, idx)}
-                        title={`${display} — ${btn.hand === 'left' ? 'Left' : 'Right'} ${btn.fingerLabel} ${btn.segmentLabel}`}
+                        title={
+                          stripKeysHidden
+                            ? 'Keys hidden — face palm up within elevation limits to type'
+                            : `${display} — ${btn.hand === 'left' ? 'Left' : 'Right'} ${btn.fingerLabel} ${btn.segmentLabel}`
+                        }
                         className={`h-8 min-w-[32px] px-1.5 rounded-md border font-mono-tabular text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                          isToggleLatched
-                            ? 'bg-violet-500 text-slate-950 border-white'
-                            : isLastPressed
-                              ? 'bg-slate-100 text-slate-950 border-white'
-                              : 'bg-[#141C2B] text-slate-200 border-slate-700/80 hover:border-slate-500 hover:bg-[#1B263B]'
+                          stripKeysHidden
+                            ? 'bg-slate-900/60 text-slate-600 border-slate-800 opacity-45 cursor-not-allowed'
+                            : isToggleLatched
+                              ? 'bg-violet-500 text-slate-950 border-white'
+                              : isLastPressed
+                                ? 'bg-slate-100 text-slate-950 border-white'
+                                : 'bg-[#141C2B] text-slate-200 border-slate-700/80 hover:border-slate-500 hover:bg-[#1B263B]'
                         }`}
                         style={{
-                          backgroundColor: isToggleLatched ? accent : undefined,
+                          backgroundColor: !stripKeysHidden && isToggleLatched ? accent : undefined,
                           borderBottomWidth: '2px',
-                          borderBottomColor: accent,
+                          borderBottomColor: stripKeysHidden ? '#334155' : accent,
                         }}
                       >
                         {display}
@@ -453,6 +482,20 @@ export function ControlDock({
                     }`}
                   >
                     <Eye className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    title="Orientation & 3-Axis Elevation Settings"
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      settingsOpen
+                        ? 'border-amber-500/80 bg-amber-500/15 text-amber-300'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Elevation</span>
                   </button>
 
                   <button

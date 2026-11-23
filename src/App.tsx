@@ -5,10 +5,16 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Glasses, Minimize2, Maximize2 } from 'lucide-react';
-import { PRACTICE_PHRASES, SceneSnapshot } from './data/keyboardLayout';
+import {
+  DEFAULT_ELEVATION_SETTINGS,
+  DEFAULT_SIM_POSE_ANGLES,
+  PRACTICE_PHRASES,
+  SceneSnapshot,
+} from './data/keyboardLayout';
 import { VRSceneManager } from './engine/vrSceneManager';
 import { ControlDock } from './components/ControlDock';
 import { LayoutGuideModal } from './components/LayoutGuideModal';
+import { SettingsModal } from './components/SettingsModal';
 
 const INITIAL_SNAPSHOT: SceneSnapshot = {
   scene: 'landing',
@@ -30,6 +36,22 @@ const INITIAL_SNAPSHOT: SceneSnapshot = {
   aiLandingPointer: false,
   demoRunning: false,
   cameraPreset: 'ergonomic',
+  elevationSettings: { ...DEFAULT_ELEVATION_SETTINGS },
+  simPoseAngles: { ...DEFAULT_SIM_POSE_ANGLES },
+  rightOrientation: {
+    pitchDeg: DEFAULT_SIM_POSE_ANGLES.pitchDeg,
+    yawDeg: DEFAULT_SIM_POSE_ANGLES.yawDeg,
+    rollDeg: DEFAULT_SIM_POSE_ANGLES.rollDeg,
+    palmUp: true,
+    keysVisible: true,
+  },
+  leftOrientation: {
+    pitchDeg: DEFAULT_SIM_POSE_ANGLES.pitchDeg,
+    yawDeg: DEFAULT_SIM_POSE_ANGLES.yawDeg,
+    rollDeg: DEFAULT_SIM_POSE_ANGLES.rollDeg,
+    palmUp: true,
+    keysVisible: true,
+  },
   typing: {
     typedText: '',
     targetPhrase: PRACTICE_PHRASES[0],
@@ -53,6 +75,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<SceneSnapshot>(INITIAL_SNAPSHOT);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [previewMinimized, setPreviewMinimized] = useState(false);
   const [mrStreamActive, setMrStreamActive] = useState(false);
 
@@ -292,6 +315,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 border-b-2 ${
+              settingsOpen
+                ? 'text-amber-400 border-amber-500'
+                : 'border-transparent hover:text-slate-200'
+            }`}
+          >
+            Settings
+          </button>
+          <button
+            type="button"
             onClick={() => setGuideOpen(true)}
             className="border-b-2 border-transparent pb-0.5 hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
           >
@@ -412,6 +446,22 @@ export default function App() {
         onToggleMirror={() => managerRef.current?.toggleMirrorAIHand()}
         onCycleAIEngine={() => managerRef.current?.cycleAIEngine()}
         onToggleAILandingPointer={() => managerRef.current?.toggleAILandingPointer()}
+        settingsOpen={settingsOpen}
+        onOpenSettings={() => setSettingsOpen((v) => !v)}
+      />
+
+      {/* Orientation & 3-Axis Elevation Settings Panel */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        elevationSettings={snapshot.elevationSettings}
+        simPoseAngles={snapshot.simPoseAngles}
+        leftOrientation={snapshot.leftOrientation}
+        rightOrientation={snapshot.rightOrientation}
+        onChangeElevation={(partial) => managerRef.current?.setElevationSettings(partial)}
+        onResetElevation={() => managerRef.current?.resetElevationSettings()}
+        onChangeSimPose={(partial) => managerRef.current?.setSimulatorPoseAngles(partial)}
+        onResetSimPose={() => managerRef.current?.resetSimulatorPoseAngles()}
       />
 
       {/* 24-Button Dual-Hand Layout & Hardware Guide Modal */}

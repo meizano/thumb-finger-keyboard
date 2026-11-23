@@ -4,6 +4,8 @@ A WebXR (VR & Mixed Reality) and MediaPipe AI 3D hand-tracking testbed for typin
 
 Built with **React 19**, **TypeScript**, **Three.js (WebXR)**, **Dual-Engine AI Hand Tracking** (**MediaPipe `@mediapipe/tasks-vision`** with local WASM + **TensorFlow.js `@tensorflow-models/hand-pose-detection`** pure JS/WebGL fallback), and **Tailwind CSS**.
 
+> **Live App:** **[https://thumb-finger-keyboard.ai.studio](https://thumb-finger-keyboard.ai.studio)**
+>
 > **Documentation:**
 > - **[System Report & Architecture (with Screenshots)](./docs/SYSTEM_REPORT.md)** — Full technical explanation of the 3-version architecture, kinematics, translucent thumb design, dual-engine AI tracking, and visual walkthrough.
 > - **[User Guide & How-to-Use Instructions](./docs/USER_GUIDE.md)** — Step-by-step instructions for Meta Quest 3, Samsung S25 Edge (Android Chrome), and Lenovo Legion 5 PC.
@@ -81,14 +83,14 @@ Toggle **Mixed Reality** from the 3D VR Landing Page, the 3D Workspace Console (
 ### Device-Specific Quick Start
 
 #### Meta Quest 3
-1. Open the app URL over **HTTPS** in the **Meta Quest Browser**.
+1. Open **[https://thumb-finger-keyboard.ai.studio](https://thumb-finger-keyboard.ai.studio)** in the **Meta Quest Browser**.
 2. Enable **Hand Tracking** in Quest Settings → Movement Tracking.
 3. Click **Enter VR** (or toggle **MR: On** first and click **Enter MR** for color passthrough).
 4. Select **Version 1 (Native WebXR)** via Gaze, Controller, or Hand poke/pinch.
-5. Hold your palms slightly toward you and tap finger segments with each hand's thumb (or cross-tap with the opposite index tip). Adjust **Tap Threshold** (`12–35 mm`) in the dock if needed.
+5. Hold your palms facing up (within ±45° of horizontal by default, adjustable via **Settings / Elevation**) and tap finger segments with each hand's thumb (or cross-tap with the opposite index tip). Adjust **Tap Threshold** (`12–35 mm`) in the dock if needed.
 
 #### Samsung S25 Edge (Android Chrome)
-1. Open the app URL over **HTTPS** in **Chrome** or **Samsung Internet**.
+1. Open **[https://thumb-finger-keyboard.ai.studio](https://thumb-finger-keyboard.ai.studio)** in **Chrome** or **Samsung Internet**.
 2. Launch **Version 2 (AI Vision)** and grant camera permission.
 3. By default, **Engine: Auto** runs **MediaPipe** using locally bundled WASM (`public/mediapipe-wasm`) with the **CPU (XNNPACK SIMD)** delegate on Android (preventing Android Chrome's dual-WebGL2 GPU context conflict with Three.js) and automatically fails over to **TensorFlow.js HandPose (`runtime: 'tfjs'`)** if MediaPipe WASM cannot initialize.
 4. You can also tap the **Engine** (`Auto` / `TF.js` / `MP`) button in the bottom dock at any time to run **pure TensorFlow.js (`TF.js`)** directly with zero MediaPipe WASM dependency.

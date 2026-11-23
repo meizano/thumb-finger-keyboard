@@ -340,6 +340,7 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     leftLayer: LeftLayerMode,
     mixedReality: boolean,
     aiBackendActive?: string | null,
+    palmGateHint?: string | null,
   ) => void;
 } {
   const w = 1440;
@@ -375,6 +376,7 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     leftLayer: LeftLayerMode,
     mixedReality: boolean,
     aiBackendActive?: string | null,
+    palmGateHint?: string | null,
   ) => {
     ctx.clearRect(0, 0, w, h);
 
@@ -421,17 +423,24 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     ctx.font = '500 22px "JetBrains Mono", monospace';
     ctx.fillText(statusText, w - 52, 63);
 
-    // Practice prompt header + Left Hand active layer indicator
+    // Practice prompt header + Left Hand active layer or Palm Gate status
     ctx.textAlign = 'left';
     ctx.fillStyle = '#64748B';
     ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(`Practice Phrase ${metrics.phraseIndex + 1} (Full A–Z · Space)`, 52, 144);
 
-    const layerInfo = layerLabels[leftLayer];
-    ctx.textAlign = 'right';
-    ctx.fillStyle = layerInfo.color;
-    ctx.font = '600 22px "JetBrains Mono", monospace';
-    ctx.fillText(`Left Hand: ${layerInfo.text}`, w - 52, 144);
+    if (palmGateHint) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#F59E0B';
+      ctx.font = '600 22px "JetBrains Mono", monospace';
+      ctx.fillText(palmGateHint, w - 52, 144);
+    } else {
+      const layerInfo = layerLabels[leftLayer];
+      ctx.textAlign = 'right';
+      ctx.fillStyle = layerInfo.color;
+      ctx.font = '600 22px "JetBrains Mono", monospace';
+      ctx.fillText(`Left Hand: ${layerInfo.text}`, w - 52, 144);
+    }
 
     // Render target phrase with per-character progress coloring
     const target = metrics.targetPhrase;
@@ -473,7 +482,11 @@ export function createTypingConsoleCanvas(maxAnisotropy: number): {
     ctx.font = '600 56px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
     ctx.fillText(
-      visibleTyped.length > 0 ? `${visibleTyped}_` : 'Tap Left (L–Z) or Right (A–K, SPC)...',
+      visibleTyped.length > 0
+        ? `${visibleTyped}_`
+        : palmGateHint
+          ? 'Turn palms UP within elevation range...'
+          : 'Tap Left (L–Z) or Right (A–K, SPC)...',
       78,
       354,
     );

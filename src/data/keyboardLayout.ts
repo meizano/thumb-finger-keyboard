@@ -679,6 +679,53 @@ export interface TypingMetrics {
 
 export type AIEnginePreference = 'auto' | 'mediapipe' | 'tfjs';
 
+export interface ElevationSettings {
+  /** Only show buttons & allow typing when palm faces up (+Y) */
+  requirePalmUp: boolean;
+  /** X-axis pitch elevation bounds in degrees (0° = horizontal, + = up, - = down) */
+  pitchMinDeg: number;
+  pitchMaxDeg: number;
+  /** Y-axis yaw heading bounds in degrees (0° = straight ahead) */
+  yawMinDeg: number;
+  yawMaxDeg: number;
+  /** Z-axis roll tilt bounds in degrees (0° = flat palm up, ±180° = palm down) */
+  rollMinDeg: number;
+  rollMaxDeg: number;
+}
+
+export const DEFAULT_ELEVATION_SETTINGS: ElevationSettings = {
+  requirePalmUp: true,
+  pitchMinDeg: -45,
+  pitchMaxDeg: 45,
+  yawMinDeg: -45,
+  yawMaxDeg: 45,
+  rollMinDeg: -45,
+  rollMaxDeg: 45,
+};
+
+export interface SimulatorPoseAngles {
+  /** X-axis elevation in degrees (0° = horizontal palm-up) */
+  pitchDeg: number;
+  /** Y-axis heading in degrees */
+  yawDeg: number;
+  /** Z-axis roll in degrees (0° = palm up, 180° = palm down) */
+  rollDeg: number;
+}
+
+export const DEFAULT_SIM_POSE_ANGLES: SimulatorPoseAngles = {
+  pitchDeg: 18,
+  yawDeg: 0,
+  rollDeg: 0,
+};
+
+export interface HandOrientationStatus {
+  pitchDeg: number;
+  yawDeg: number;
+  rollDeg: number;
+  palmUp: boolean;
+  keysVisible: boolean;
+}
+
 export interface SceneSnapshot {
   scene: AppScene;
   inXR: boolean;
@@ -699,5 +746,9 @@ export interface SceneSnapshot {
   aiLandingPointer: boolean;
   demoRunning: boolean;
   cameraPreset: CameraPreset;
+  elevationSettings: ElevationSettings;
+  simPoseAngles: SimulatorPoseAngles;
+  rightOrientation: HandOrientationStatus;
+  leftOrientation: HandOrientationStatus;
   typing: TypingMetrics;
 }

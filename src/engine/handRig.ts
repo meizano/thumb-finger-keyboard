@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import {
+  DEFAULT_ELEVATION_SETTINGS,
+  DEFAULT_SIM_POSE_ANGLES,
+  ElevationSettings,
   FingerButtonSpec,
   HAND_BONE_CONNECTIONS,
+  HandOrientationStatus,
   HandSide,
   LEFT_HAND_BUTTONS,
   LeftLayerMode,
   RIGHT_HAND_BUTTONS,
+  SimulatorPoseAngles,
 } from '../data/keyboardLayout';
 import { createKeycapTexture } from './textures';
 
@@ -19,9 +24,27 @@ const _vSide = new THREE.Vector3();
 const _vOrthoNormal = new THREE.Vector3();
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _vFingerDir = new THREE.Vector3();
+const _vRightFlat = new THREE.Vector3();
+const _vIdealUp = new THREE.Vector3();
+const _vHandXZ = new THREE.Vector3();
+const _vFwdXZ = new THREE.Vector3();
+const _vRightXZ = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _axisX = new THREE.Vector3(1, 0, 0);
+const _axisY = new THREE.Vector3(0, 1, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
+const _qBasePalmUp = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(1, 0, 0),
+  -Math.PI / 2,
+);
+const _qYaw = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const RAD2DEG = 180 / Math.PI;
+const DEG2RAD = Math.PI / 180;
 
 /**
  * Anatomically proportioned resting RIGHT hand in local meters (origin = wrist).
@@ -108,10 +131,20 @@ export class PhalanxHandKeyboardRig {
   private readonly simThumbTarget = new THREE.Vector3();
   private readonly simCurrentThumb = new THREE.Vector3();
 
-  // Base world anchor for simulator mode
+  // Base world anchor and 3-axis simulator pose (0° = horizontal palm facing UP)
   public readonly simAnchorPosition: THREE.Vector3;
-  public readonly simAnchorEuler: THREE.Euler;
+  public readonly simPoseAngles: SimulatorPoseAngles = { ...DEFAULT_SIM_POSE_ANGLES };
   private readonly simAnchorQuat = new THREE.Quaternion();
+
+  // Live palm-up & 3-axis elevation gating state
+  public keysVisible = true;
+  public readonly orientationStatus: HandOrientationStatus = {
+    pitchDeg: DEFAULT_SIM_POSE_ANGLES.pitchDeg,
+    yawDeg: 0,
+    rollDeg: 0,
+    palmUp: true,
+    keysVisible: true,
+  };
 
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
@@ -123,13 +156,9 @@ export class PhalanxHandKeyboardRig {
 
     this.simAnchorPosition =
       handedness === 'right'
-        ? new THREE.Vector3(0.145, 1.11, -0.45)
-        : new THREE.Vector3(-0.145, 1.11, -0.45);
-    this.simAnchorEuler =
-      handedness === 'right'
-        ? new THREE.Euler(-0.22, -0.2, 0.06)
-        : new THREE.Euler(-0.22, 0.2, -0.06);
-    this.simAnchorQuat.setFromEuler(this.simAnchorEuler);
+        ? new THREE.Vector3(0.145, 1.09, -0.34)
+        : new THREE.Vector3(-0.145, 1.09, -0.34);
+    this.rebuildSimAnchorQuat();
 
     const cuffAccentHex = handedness === 'right' ? 0xd97706 : 0x0284c7;
     const thumbAccentHex = handedness === 'right' ? 0xf59e0b : 0x38bdf8;
@@ -550,15 +579,40 @@ export class PhalanxHandKeyboardRig {
     return out;
   }
 
+  private rebuildSimAnchorQuat(): void {
+    // 0° pitch, 0° yaw, 0° roll = hand horizontal (-Z fingers), palm facing UP (+Y)
+    // Add subtle ergonomic natural inward angle (+/-8°) only when yawDeg === 0 if desired, or keep exact 0°
+    _qYaw.setFromAxisAngle(_axisY, -this.simPoseAngles.yawDeg * DEG2RAD);
+    _qPitch.setFromAxisAngle(_axisX, this.simPoseAngles.pitchDeg * DEG2RAD);
+    _qRoll.setFromAxisAngle(_axisZ, -this.simPoseAngles.rollDeg * DEG2RAD);
+    this.simAnchorQuat
+      .copy(_qYaw)
+      .multiply(_qPitch)
+      .multiply(_qRoll)
+      .multiply(_qBasePalmUp);
+  }
+
+  public setSimulatorPoseAngles(angles: SimulatorPoseAngles): void {
+    this.simPoseAngles.pitchDeg = angles.pitchDeg;
+    this.simPoseAngles.yawDeg = angles.yawDeg;
+    this.simPoseAngles.rollDeg = angles.rollDeg;
+    this.rebuildSimAnchorQuat();
+  }
+
   /**
-   * Generates a lifelike resting + animated hand pose in world coordinates
-   * when live WebXR/MediaPipe tracking isn't feeding joints.
+   * Generates a lifelike resting + animated palm-up horizontal hand pose in world coordinates
+   * when live WebXR/AI tracking isn't feeding joints.
    */
-  public updateSimulatedPose(elapsedTime: number, dt: number): void {
-    this.simAnchorQuat.setFromEuler(this.simAnchorEuler);
+  public updateSimulatedPose(
+    elapsedTime: number,
+    dt: number,
+    elevationSettings: ElevationSettings = DEFAULT_ELEVATION_SETTINGS,
+    viewerForwardWorld?: THREE.Vector3,
+  ): void {
+    this.rebuildSimAnchorQuat();
     const phaseOffset = this.handedness === 'right' ? 0 : 1.1;
-    const breathY = Math.sin(elapsedTime * 1.4 + phaseOffset) * 0.0042;
-    const swayZ = Math.cos(elapsedTime * 0.9 + phaseOffset) * 0.0028;
+    const breathY = Math.sin(elapsedTime * 1.4 + phaseOffset) * 0.0035;
+    const swayZ = Math.cos(elapsedTime * 0.9 + phaseOffset) * 0.0022;
 
     for (let i = 0; i < 21; i++) {
       const base = BASE_RIGHT_HAND_LOCAL[i];
@@ -567,7 +621,7 @@ export class PhalanxHandKeyboardRig {
       if (i >= 5) {
         const fingerIdx = Math.floor((i - 5) / 4);
         const segIdx = (i - 5) % 4;
-        _v1.z += Math.sin(elapsedTime * 1.6 + fingerIdx * 0.7 + phaseOffset) * 0.0012 * segIdx;
+        _v1.z += Math.sin(elapsedTime * 1.6 + fingerIdx * 0.7 + phaseOffset) * 0.001 * segIdx;
       }
 
       _v1.applyQuaternion(this.simAnchorQuat);
@@ -613,14 +667,83 @@ export class PhalanxHandKeyboardRig {
       }
     }
 
-    this.updateFromJointPositions(this.simJoints, dt);
+    this.updateFromJointPositions(this.simJoints, dt, elevationSettings, viewerForwardWorld);
+  }
+
+  /**
+   * Computes 3-axis hand elevation angles relative to horizontal palm-up (0°, 0°, 0°)
+   * and hides/disables all 12 buttons whenever the palm faces down or exceeds configured limits.
+   */
+  private evaluateOrientationGate(
+    joints: ReadonlyArray<THREE.Vector3>,
+    palmNormal: THREE.Vector3,
+    settings: ElevationSettings,
+    viewerForwardWorld?: THREE.Vector3,
+  ): boolean {
+    _vFingerDir.subVectors(joints[9], joints[0]);
+    if (_vFingerDir.lengthSq() < 1e-8) {
+      _vFingerDir.set(0, 0, -1);
+    } else {
+      _vFingerDir.normalize();
+    }
+
+    // 1. Palm facing UP check (+Y component of outward palmar normal)
+    const palmUp = palmNormal.y > 0.05;
+
+    // 2. X-Axis: Pitch elevation (0° = horizontal, +45° = tilted up, -45° = tilted down)
+    const pitchDeg = Math.asin(THREE.MathUtils.clamp(_vFingerDir.y, -1, 1)) * RAD2DEG;
+
+    // 3. Y-Axis: Yaw heading in horizontal XZ plane relative to viewer forward (0° = straight ahead)
+    _vHandXZ.set(_vFingerDir.x, 0, _vFingerDir.z);
+    let yawDeg = 0;
+    if (_vHandXZ.lengthSq() > 1e-4) {
+      _vHandXZ.normalize();
+      if (viewerForwardWorld) {
+        _vFwdXZ.set(viewerForwardWorld.x, 0, viewerForwardWorld.z);
+        if (_vFwdXZ.lengthSq() < 1e-4) _vFwdXZ.set(0, 0, -1);
+        else _vFwdXZ.normalize();
+      } else {
+        _vFwdXZ.set(0, 0, -1);
+      }
+      _vRightXZ.crossVectors(_vFwdXZ, _up).normalize();
+      yawDeg = Math.atan2(_vHandXZ.dot(_vRightXZ), _vHandXZ.dot(_vFwdXZ)) * RAD2DEG;
+    }
+
+    // 4. Z-Axis: Roll around finger axis (0° = palm straight up, ±180° = palm facing down)
+    _vRightFlat.crossVectors(_vFingerDir, _up);
+    let rollDeg = palmUp ? 0 : 180;
+    if (_vRightFlat.lengthSq() > 1e-4) {
+      _vRightFlat.normalize();
+      _vIdealUp.crossVectors(_vRightFlat, _vFingerDir).normalize();
+      rollDeg = Math.atan2(palmNormal.dot(_vRightFlat), palmNormal.dot(_vIdealUp)) * RAD2DEG;
+    }
+
+    const palmOk = !settings.requirePalmUp || palmUp;
+    const pitchOk = pitchDeg >= settings.pitchMinDeg && pitchDeg <= settings.pitchMaxDeg;
+    const yawOk = yawDeg >= settings.yawMinDeg && yawDeg <= settings.yawMaxDeg;
+    const rollOk = rollDeg >= settings.rollMinDeg && rollDeg <= settings.rollMaxDeg;
+    const visible = palmOk && pitchOk && yawOk && rollOk;
+
+    this.orientationStatus.pitchDeg = Math.round(pitchDeg);
+    this.orientationStatus.yawDeg = Math.round(yawDeg);
+    this.orientationStatus.rollDeg = Math.round(rollDeg);
+    this.orientationStatus.palmUp = palmUp;
+    this.orientationStatus.keysVisible = visible;
+    this.keysVisible = visible;
+
+    return visible;
   }
 
   /**
    * Core kinematics update: takes 21 world-space landmark positions
    * and aligns every bone, palm plate, thumb stylus, and all 12 phalanx buttons accurately.
    */
-  public updateFromJointPositions(joints: ReadonlyArray<THREE.Vector3>, dt: number): void {
+  public updateFromJointPositions(
+    joints: ReadonlyArray<THREE.Vector3>,
+    dt: number,
+    elevationSettings: ElevationSettings = DEFAULT_ELEVATION_SETTINGS,
+    viewerForwardWorld?: THREE.Vector3,
+  ): void {
     if (joints.length < 21) return;
 
     for (let i = 0; i < 21; i++) {
@@ -629,6 +752,12 @@ export class PhalanxHandKeyboardRig {
     }
 
     this.computePalmNormal(joints, _vPalmNormal);
+    const showButtons = this.evaluateOrientationGate(
+      joints,
+      _vPalmNormal,
+      elevationSettings,
+      viewerForwardWorld,
+    );
 
     // Orient thumb stylus halo to face palm normal
     this.thumbTipWorld.copy(joints[4]);
@@ -675,10 +804,17 @@ export class PhalanxHandKeyboardRig {
     this.wristCollar.quaternion.copy(this.palmGroup.quaternion);
     this.wristCollar.scale.setScalar(handScale);
 
-    // Position & orient all 12 phalanx buttons at EXACT segment midpoints
+    // Position & orient all 12 phalanx buttons at EXACT segment midpoints (hidden when palm faces down or out of elevation range!)
     const safeDt = Math.min(dt, 0.05);
+    this.thumbHaloMesh.visible = showButtons;
     for (let i = 0; i < this.buttons.length; i++) {
       const btn = this.buttons[i];
+      btn.group.visible = showButtons;
+      if (!showButtons) {
+        btn.isPressed = false;
+        btn.proximityGlow = 0;
+        continue;
+      }
       const { mpLandmarkA, mpLandmarkB } = btn.spec;
 
       _vA.copy(joints[mpLandmarkA]);
@@ -738,6 +874,11 @@ export class PhalanxHandKeyboardRig {
     nowMs: number,
     onButtonPress: (spec: FingerButtonSpec, buttonIndex: number) => void,
   ): { closestId: string | null; closestDistanceMm: number | null } {
+    // Strictly block typing whenever palm is facing down or outside configured elevation range!
+    if (!this.keysVisible) {
+      return { closestId: null, closestDistanceMm: null };
+    }
+
     const releaseMeters = thresholdMeters * 1.48;
     const proximityRange = Math.max(thresholdMeters * 2.6, 0.048);
     const debounceMs = 260;
