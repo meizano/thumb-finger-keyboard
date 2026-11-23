@@ -4,6 +4,10 @@ A WebXR (VR & Mixed Reality) and MediaPipe AI 3D hand-tracking testbed for typin
 
 Built with **React 19**, **TypeScript**, **Three.js (WebXR)**, **Dual-Engine AI Hand Tracking** (**MediaPipe `@mediapipe/tasks-vision`** with local WASM + **TensorFlow.js `@tensorflow-models/hand-pose-detection`** pure JS/WebGL fallback), and **Tailwind CSS**.
 
+> **Documentation:**
+> - **[System Report & Architecture (with Screenshots)](./docs/SYSTEM_REPORT.md)** — Full technical explanation of the 3-version architecture, kinematics, translucent thumb design, dual-engine AI tracking, and visual walkthrough.
+> - **[User Guide & How-to-Use Instructions](./docs/USER_GUIDE.md)** — Step-by-step instructions for Meta Quest 3, Samsung S25 Edge (Android Chrome), and Lenovo Legion 5 PC.
+
 ---
 
 ## 1. Button Layout (24 Phalanx Segments)
