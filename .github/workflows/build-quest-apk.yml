@@ -1,0 +1,76 @@
+name: Build Meta Quest 2 & 3 Release APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-quest-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build and sign Meta Quest release APK
+        run: |
+          chmod +x scripts/build-quest-apk.sh
+          ./scripts/build-quest-apk.sh
+
+      - name: Upload PhalanxXR-quest-release.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhalanxXR-quest-release-apk
+          path: release/PhalanxXR-quest-release.apk
+          retention-days: 30
+
+  build-legacy-quest-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build and sign Legacy Fork Meta Quest release APK
+        run: |
+          chmod +x scripts/build-legacy-quest-apk.sh
+          ./scripts/build-legacy-quest-apk.sh
+
+      - name: Upload PhalanxVR-Legacy-quest-release.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhalanxVR-Legacy-quest-release-apk
+          path: release/PhalanxVR-Legacy-quest-release.apk
+          retention-days: 30
+

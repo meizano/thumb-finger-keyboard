@@ -1,0 +1,6 @@
+{
+  "name": "PhalanxXR — Thumb-to-Finger AR/XR Keyboard",
+  "description": "One-handed and two-handed thumb-to-finger spatial keyboard and typing evaluator built for Three.js, A-Frame, MindAR, and AR.js with MediaPipe, OpenXR, MMPose, and sEMG HID input.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

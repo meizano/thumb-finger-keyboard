@@ -1,0 +1,10 @@
+{
+  "name": "Phalanx VR — 12-Button Finger Keyboard",
+  "description": "WebXR and MediaPipe AI hand-tracking VR testbed for typing with twelve buttons arranged across the phalanx segments of the right hand.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
