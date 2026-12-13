@@ -2,6 +2,18 @@
 
 Spatial thumb-to-finger keyboard and typing evaluation platform built on **Three.js XR**, **A-Frame**, **MindAR**, and **AR.js**, supporting both **1-Hand T9** (`meizano/thumb-finger-typing`) and **2-Hand A–Z** (`meizano/thumb-finger-keyboard`) layouts across **3D Simulator**, **MediaPipe**, **OpenXR / WebXR**, and **MMPose** hand tracking.
 
+
+## Live WebXR Demos (GitHub Pages)
+
+- **PhalanxXR (`main`):** https://meizano.github.io/thumb-finger-keyboard/
+- **PhalanxVR Legacy (`legacy`):** https://meizano.github.io/thumb-finger-keyboard/legacy/
+
+## Meta Quest 2 & 3 Sideload APKs (GitHub Releases)
+
+- **Latest Release:** https://github.com/meizano/thumb-finger-keyboard/releases/latest
+- **PhalanxXR APK:** https://github.com/meizano/thumb-finger-keyboard/releases/latest/download/PhalanxXR-quest-release.apk
+- **PhalanxVR Legacy APK:** https://github.com/meizano/thumb-finger-keyboard/releases/latest/download/PhalanxVR-Legacy-quest-release.apk
+
 ## Repository Structure
 
 | Path | Description |

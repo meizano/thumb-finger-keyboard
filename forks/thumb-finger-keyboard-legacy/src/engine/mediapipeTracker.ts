@@ -23,7 +23,7 @@ interface UnifiedHandSample {
   handedness: string;
 }
 
-const LOCAL_WASM_PATH = '/mediapipe-wasm';
+const LOCAL_WASM_PATH = `${(import.meta.env.BASE_URL || "/").replace(/\/$/, "")}/mediapipe-wasm`;
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
