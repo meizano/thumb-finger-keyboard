@@ -16,7 +16,7 @@ KEY_ALIAS="${PHALANX_LEGACY_KEY_ALIAS:-phalanxvr}"
 
 echo "[1/4] Building PhalanxVR Legacy (thumb-finger-keyboard fork) web bundle..."
 cd "$FORK_DIR"
-npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
 npm run build
 
 echo "[2/4] Bundling fork dist/ into Meta Quest Android assets..."

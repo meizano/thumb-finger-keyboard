@@ -14,7 +14,7 @@ KEY_ALIAS="${PHALANX_KEY_ALIAS:-phalanxxr}"
 
 echo "[1/4] Building PhalanxXR production web bundle..."
 cd "$ROOT_DIR"
-npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
 npm run build
 
 echo "[2/4] Bundling dist/ into Meta Quest Android assets..."
